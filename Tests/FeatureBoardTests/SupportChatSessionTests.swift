@@ -184,4 +184,34 @@ final class SupportChatSessionTests: XCTestCase {
         await chat.reload()
         XCTAssertEqual(chat.phase, .failed)
     }
+
+    func testCardsArriveAndATapIsRecordedOnce() async {
+        let offer = #"{"id":"m2","seq":2,"sender":"team","authorName":"Ana","body":"Here you go","source":null,"card":{"type":"offer","offerId":"exit_yearly","title":"First year discount"},"openedAt":null,"createdAt":"2026-12-09T10:02:00.000Z"}"#
+        let review = #"{"id":"m3","seq":3,"sender":"team","authorName":"Ana","body":"Rate us?","source":null,"card":{"type":"review","url":"https://apps.apple.com/app/id123?action=write-review","cardOnly":true},"openedAt":"2026-12-09T10:04:00.000Z","createdAt":"2026-12-09T10:03:00.000Z"}"#
+        let future = #"{"id":"m4","seq":4,"sender":"team","authorName":null,"body":"Something new","source":null,"card":{"type":"survey"},"openedAt":null,"createdAt":"2026-12-09T10:05:00.000Z"}"#
+        StubServer.handler = { request in
+            switch (request.httpMethod, request.url!.path) {
+            case ("GET", "/api/v1/chats/fodmi/config"): (200, #"{"id":"fodmi","name":"Fodmi","accentColor":"black","greeting":"Hi"}"#)
+            case ("GET", "/api/v1/chats/fodmi/me"): (200, #"{"visitor":{},"conversation":{"id":"c1","status":"open"},"messages":[\#(message(1, "visitor", "Any discount?")),\#(offer),\#(review),\#(future)]}"#)
+            case ("POST", "/api/v1/chats/fodmi/messages/m2/opened"): (200, offer)
+            default: (404, "{}")
+            }
+        }
+        store.tokens["fodmi"] = "rf_cv_kept"
+        let chat = session()
+        await chat.reload()
+        XCTAssertEqual(chat.messages.map(\.card), [nil, .offer(id: "exit_yearly", title: "First year discount"),
+                                                   .review(url: URL(string: "https://apps.apple.com/app/id123?action=write-review")!), nil])
+        XCTAssertEqual(chat.messages[3].body, "Something new", "An unknown card still shows its text")
+        XCTAssertNotNil(chat.messages[2].openedAt)
+        XCTAssertEqual(chat.messages.map(\.isCardOnly), [false, false, true, false])
+
+        await chat.opened(chat.messages[1])
+        await chat.opened(chat.messages[1])
+        await chat.opened(chat.messages[0])
+        XCTAssertNotNil(chat.messages[1].openedAt)
+        let receipts = StubServer.requests.filter { $0.url!.path.hasSuffix("/opened") }
+        XCTAssertEqual(receipts.map(\.url!.path), ["/api/v1/chats/fodmi/messages/m2/opened"])
+        XCTAssertEqual(receipts.first?.value(forHTTPHeaderField: "Authorization"), "Bearer rf_cv_kept")
+    }
 }

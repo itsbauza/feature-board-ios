@@ -18,19 +18,25 @@ public struct SupportChat {
     /// yet), requests permission itself and calls this once people allow them. Register for remote
     /// notifications here and send the device token to your backend.
     public var onNotificationsAllowed: (@MainActor () async -> Void)?
+    /// Shows one of your offers. The team sends offers from the dashboard by the IDs set up there; when someone taps
+    /// "View offer" (in the chat sheet, or a `SupportChatCardButton`) this gets that ID: present your paywall for it.
+    /// The chat stays open underneath. nil: the chat sheet says "Open the app to see this offer."
+    public var onOffer: (@MainActor (_ offerId: String) -> Void)?
 
     public init(
         url: URL,
         appearance: FeatureBoardAppearance? = nil,
         allowLocalhostHTTP: Bool = false,
         tokenProvider: (@MainActor () async throws -> String)? = nil,
-        onNotificationsAllowed: (@MainActor () async -> Void)? = nil
+        onNotificationsAllowed: (@MainActor () async -> Void)? = nil,
+        onOffer: (@MainActor (_ offerId: String) -> Void)? = nil
     ) {
         self.url = url
         self.appearance = appearance
         self.allowLocalhostHTTP = allowLocalhostHTTP
         self.tokenProvider = tokenProvider
         self.onNotificationsAllowed = onNotificationsAllowed
+        self.onOffer = onOffer
     }
 
     /// Used by every button and view that isn't given a chat of its own.
@@ -122,7 +128,8 @@ public struct SupportChatView: View {
                         notifications: chat.onNotificationsAllowed == nil ? nil : notificationOffer,
                         onEnableNotifications: chat.onNotificationsAllowed.map { allowed in
                             { await Self.requestNotifications(then: allowed) }
-                        }
+                        },
+                        onOpenOffer: chat.onOffer
                     )
                     .id(retryID)
                     .opacity(failed ? 0 : 1)

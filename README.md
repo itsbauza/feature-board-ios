@@ -115,6 +115,30 @@ struct MyChat: View {
 
 `phase` says when it's loading or couldn't open (`reload()` tries again); each message has its `sender`, `authorName`, `createdAt` and `delivery` (`sending`, `sent`, or `failed` for `retry(_:)`); `problem` says why one wasn't sent. With `onNotificationsAllowed` set, `offersNotifications` turns true after the first message: call `turnOnNotifications()` or `declineNotifications()`. An anonymous visitor's token stays in the Keychain, so the conversation comes back next time. For a tapped reply notification, `SupportChat.present { MyChat() }` shows your screen over whatever is open.
 
+### Offers and reviews
+
+Your team can send a card with a message: **View offer** (an offer your app shows, by an ID set up in the dashboard) or **Rate on the App Store**. Pass `onOffer` to show the offer: present your paywall for that ID. The chat stays open underneath.
+
+```swift
+SupportChat.shared = SupportChat(url: chatURL, tokenProvider: tokenProvider, onOffer: { offerId in
+    Superwall.shared.register(placement: offerId)
+})
+```
+
+The chat sheet draws the cards and handles both buttons: the review button opens the App Store. Without `onOffer`, "View offer" says to open the app.
+
+On your own screen, `message.card` is `.offer(id:title:)` or `.review(url:)`. Put `SupportChatCardButton` inside the bubble, under the text. It opens the App Store or calls `onOffer`, and records the tap with `opened(_:)`, so the team sees it as opened. When `message.isCardOnly`, the team sent the card without text: show the button alone, with an offer's `title` above it. Pass `label` for your own words, `isBusy` while an offer is being bought, `onOpen` to count taps, and `onOffer` to handle this button's offers in place of `SupportChat.shared.onOffer`.
+
+```swift
+VStack(alignment: .leading, spacing: 12) {
+    if !message.isCardOnly { Text(message.body) }
+    else if case .offer(_, let title)? = message.card { Text(title) }
+    if message.card != nil { SupportChatCardButton(message, session: chat) }
+}
+.padding(16)
+.background(.quaternary, in: .rect(cornerRadius: 24))
+```
+
 ## Notes
 
 - Present it inside your own navigation or sheet; keep the normal safe area and keyboard layout.

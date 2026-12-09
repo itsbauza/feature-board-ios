@@ -51,6 +51,14 @@ public final class SupportChatSession: ObservableObject {
 
         public enum Delivery: Hashable, Sendable { case sent, sending, failed }
 
+        /// A button the team sent under their message.
+        public enum Card: Hashable, Sendable {
+            /// An offer your app opens itself: `id` is one of the offer IDs set up in the dashboard, `title` its name there.
+            case offer(id: String, title: String)
+            /// The App Store's write-a-review page for your app.
+            case review(url: URL)
+        }
+
         public let id: String
         public let sender: Sender
         /// The team member's name, when the dashboard has one.
@@ -58,6 +66,14 @@ public final class SupportChatSession: ObservableObject {
         public let body: String
         public let createdAt: Date
         public internal(set) var delivery: Delivery
+        /// The team's offer or review request, if this message carries one. A card type this version doesn't know is
+        /// nil, and the message shows as text.
+        public let card: Card?
+        /// When the person first tapped the card's button (`opened(_:)`).
+        public internal(set) var openedAt: Date?
+        /// The team sent the card without text: `body` is only a plain line for apps without cards and for
+        /// notifications, so a screen that draws the card can leave the bubble out.
+        public var isCardOnly = false
         let seq: Int
 
         public var isMine: Bool { sender == .visitor }
@@ -207,7 +223,7 @@ public final class SupportChatSession: ObservableObject {
         guard !body.isEmpty else { return false }
         nextLocalID += 1
         let local = Message(id: "local-\(nextLocalID)", sender: .visitor, authorName: nil, body: body, createdAt: Date(),
-                            delivery: .sending, seq: .max)
+                            delivery: .sending, card: nil, openedAt: nil, seq: .max)
         messages.append(local)
         return await deliver(local)
     }
@@ -259,6 +275,18 @@ public final class SupportChatSession: ObservableObject {
         var next = messages.filter { !ids.contains($0.id) }
         next.append(contentsOf: incoming.map(\.message))
         messages = next.sorted { $0.seq < $1.seq }
+    }
+
+    // MARK: Cards
+
+    /// Tell the team the person tapped a card's button: the dashboard shows it as opened, and the webhook gets
+    /// `message.opened`. Call it when you open the offer or the review page; only the first tap is recorded.
+    public func opened(_ message: Message) async {
+        guard message.card != nil, message.openedAt == nil, let token,
+              let index = messages.firstIndex(where: { $0.id == message.id }) else { return }
+        messages[index].openedAt = Date()
+        let escaped = message.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? message.id
+        let _: MessageJSON? = try? await call("/messages/\(escaped)/opened", token: token, method: "POST", body: [:])
     }
 
     // MARK: Notifications
@@ -345,10 +373,30 @@ public final class SupportChatSession: ObservableObject {
         let authorName: String?
         let body: String
         let createdAt: Date
+        let card: CardJSON?
+        let openedAt: Date?
 
         var message: Message {
-            Message(id: id, sender: Message.Sender(rawValue: sender) ?? .team, authorName: authorName, body: body,
-                    createdAt: createdAt, delivery: .sent, seq: seq)
+            var message = Message(id: id, sender: Message.Sender(rawValue: sender) ?? .team, authorName: authorName, body: body,
+                                  createdAt: createdAt, delivery: .sent, card: card?.card, openedAt: openedAt, seq: seq)
+            message.isCardOnly = card?.card != nil && card?.cardOnly == true
+            return message
+        }
+    }
+    /// Decoded loosely, so a card the server adds later doesn't stop the conversation from loading.
+    private struct CardJSON: Decodable {
+        let type: String
+        let offerId: String?
+        let title: String?
+        let url: String?
+        let cardOnly: Bool?
+
+        var card: Message.Card? {
+            switch type {
+            case "offer": offerId.map { .offer(id: $0, title: title ?? "") }
+            case "review": url.flatMap(URL.init(string:)).map { .review(url: $0) }
+            default: nil
+            }
         }
     }
 }

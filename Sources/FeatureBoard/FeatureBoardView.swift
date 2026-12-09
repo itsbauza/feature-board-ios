@@ -168,6 +168,8 @@ struct BoardWebView: UIViewRepresentable {
     var notifications: String? = nil
     /// Runs when people tap "Turn on notifications"; the page hears back whether they allowed them.
     var onEnableNotifications: (@MainActor () async -> Bool)? = nil
+    /// A chat card's "View offer" was tapped: the app shows the offer with this ID. nil: the page says to open the app.
+    var onOpenOffer: (@MainActor (String) -> Void)? = nil
 
     private var loadURL: URL {
         guard !query.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
@@ -193,6 +195,7 @@ struct BoardWebView: UIViewRepresentable {
         if onContactSupport != nil { capabilities["contactSupport"] = true }
         if onClose != nil { capabilities["close"] = true }
         if let notifications { capabilities["notifications"] = notifications }
+        if onOpenOffer != nil { capabilities["offers"] = true }
         if !capabilities.isEmpty, let data = try? JSONSerialization.data(withJSONObject: capabilities, options: [.sortedKeys]),
            let json = String(data: data, encoding: .utf8) {
             // JSON of booleans and fixed strings is a valid script literal.
@@ -290,6 +293,10 @@ struct BoardWebView: UIViewRepresentable {
                   let body = message.body as? [String: Any] else { return }
             if body["type"] as? String == "contactSupport" { parent.onContactSupport?(); return }
             if body["type"] as? String == "close" { parent.onClose?(); return }
+            if body["type"] as? String == "openOffer" {
+                if let id = body["offerId"] as? String, Self.isOfferID(id) { parent.onOpenOffer?(id) }
+                return
+            }
             if body["type"] as? String == "enableNotifications", let enable = parent.onEnableNotifications {
                 Task { @MainActor [weak self] in
                     let granted = await enable()
@@ -329,9 +336,28 @@ struct BoardWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+            // A chat card's "Rate on the App Store" opens a new window to the App Store: the App Store app opens it instead.
+            if action.targetFrame == nil, action.navigationType == .linkActivated, let url = action.request.url, Self.isAppStoreLink(url) {
+                Self.openExternally(url)
+                decisionHandler(.cancel)
+                return
+            }
             // New windows, subframes, external origins, and custom schemes cannot access the bridge.
             decisionHandler(action.targetFrame?.isMainFrame == true && matchesOrigin(action.request.url) ? .allow : .cancel)
         }
+
+        /// The App Store's own pages only, so nothing else in a page can send people out of the app.
+        static func isAppStoreLink(_ url: URL) -> Bool {
+            url.scheme?.lowercased() == "https" && url.host?.lowercased() == "apps.apple.com" && url.user == nil && url.password == nil && url.port == nil
+        }
+
+        /// The IDs the dashboard accepts for offers.
+        static func isOfferID(_ id: String) -> Bool {
+            (1...64).contains(id.count) && id.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "_.:-".unicodeScalars.contains($0)) }
+        }
+
+        /// Tests replace it.
+        static var openExternally: @MainActor (URL) -> Void = { UIApplication.shared.open($0) }
 
         func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
             decisionHandler(response.isForMainFrame && matchesOrigin(response.response.url) ? .allow : .cancel)
