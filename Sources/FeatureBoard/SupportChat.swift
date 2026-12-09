@@ -39,8 +39,9 @@ public struct SupportChat {
     /// Presents the chat over whatever is on screen: for paywalls you don't draw yourself (Superwall,
     /// RevenueCat), call it from their custom-action callback.
     /// - Parameter source: Where people wrote from (`paywall`, `profile`), shown in the dashboard and webhooks.
+    /// Does nothing while a chat is already on screen (a reply's notification tapped mid-conversation).
     @MainActor public static func present(source: String? = nil, chat: SupportChat? = nil, from presenter: UIViewController? = nil) {
-        guard let top = presenter ?? topViewController() else { return }
+        guard visibleChats == 0, let top = presenter ?? topViewController() else { return }
         let closer = Closer()
         let host = UIHostingController(rootView: SupportChatView(chat, source: source, onClose: { closer.controller?.dismiss(animated: true) }))
         closer.controller = host
@@ -56,6 +57,9 @@ public struct SupportChat {
     }
 
     @MainActor private final class Closer { weak var controller: UIViewController? }
+
+    /// How many `SupportChatView`s are on screen, however they were presented.
+    @MainActor static var visibleChats = 0
 
     /// What the chat page accepts as `?source=`; anything else is left out.
     static func validSource(_ source: String?) -> String? {
@@ -139,6 +143,8 @@ public struct SupportChatView: View {
             }
             .foregroundStyle(chat.appearance?.text ?? .primary)
             .background((chat.appearance?.background ?? Color(uiColor: .systemBackground)).ignoresSafeArea())
+            .onAppear { SupportChat.visibleChats += 1 }
+            .onDisappear { SupportChat.visibleChats -= 1 }
         } else {
             Text("Set SupportChat.shared before showing the support chat.").padding()
         }
