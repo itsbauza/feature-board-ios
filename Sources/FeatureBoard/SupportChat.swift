@@ -48,6 +48,13 @@ public struct SupportChat {
         top.present(host, animated: true)
     }
 
+    /// Presents your own chat screen (built on `SupportChatSession`) over whatever is on screen, as a sheet: for a
+    /// tapped reply notification. Its `dismiss` closes it. Does nothing while a chat is already on screen.
+    @MainActor public static func present<Content: View>(from presenter: UIViewController? = nil, @ViewBuilder content: () -> Content) {
+        guard visibleChats == 0, let top = presenter ?? topViewController() else { return }
+        top.present(UIHostingController(rootView: content()), animated: true)
+    }
+
     @MainActor private static func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
@@ -58,7 +65,7 @@ public struct SupportChat {
 
     @MainActor private final class Closer { weak var controller: UIViewController? }
 
-    /// How many `SupportChatView`s are on screen, however they were presented.
+    /// How many `SupportChatView`s and running `SupportChatSession`s are on screen, however they were presented.
     @MainActor static var visibleChats = 0
 
     /// What the chat page accepts as `?source=`; anything else is left out.

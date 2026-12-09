@@ -1,0 +1,387 @@
+import Foundation
+import Security
+import UIKit
+import UserNotifications
+
+/// The support chat without a screen, for apps that draw the chat themselves in SwiftUI.
+///
+/// It talks to the same conversation as `SupportChatView`: start it with `run()` from your view's `.task`,
+/// show `messages`, and call `send(_:)` from your composer. A signed-in person writes as themselves when
+/// `SupportChat.tokenProvider` is set; otherwise the chat is anonymous and this device keeps its place in the
+/// Keychain, so the same conversation comes back next time.
+///
+/// ```swift
+/// struct MyChat: View {
+///     @StateObject private var chat = SupportChatSession(source: "profile")
+///     var body: some View {
+///         List(chat.messages) { Text($0.body) }
+///             .task { await chat.run() }
+///     }
+/// }
+/// ```
+@MainActor
+public final class SupportChatSession: ObservableObject {
+    public enum Phase: Equatable, Sendable {
+        /// Opening: reading the chat and its conversation.
+        case loading
+        case ready
+        /// The chat couldn't open (no connection, or a chat that isn't available). `reload()` tries again.
+        case failed
+    }
+
+    /// Why a message wasn't sent. Show your own words for it.
+    public enum Problem: Equatable, Sendable {
+        /// Too many messages too fast: wait a moment.
+        case tooFast
+        /// No connection, or the server didn't answer.
+        case connection
+        /// The server refused the message (too long, say).
+        case rejected
+    }
+
+    public struct Message: Identifiable, Hashable, Sendable {
+        public enum Sender: String, Hashable, Sendable {
+            /// The person using your app.
+            case visitor
+            /// Someone on your team.
+            case team
+            /// An assistant answering for the team.
+            case bot
+        }
+
+        public enum Delivery: Hashable, Sendable { case sent, sending, failed }
+
+        public let id: String
+        public let sender: Sender
+        /// The team member's name, when the dashboard has one.
+        public let authorName: String?
+        public let body: String
+        public let createdAt: Date
+        public internal(set) var delivery: Delivery
+        let seq: Int
+
+        public var isMine: Bool { sender == .visitor }
+    }
+
+    @Published public private(set) var phase: Phase = .loading
+    /// The chat's name from the dashboard.
+    @Published public private(set) var name = ""
+    /// The chat's greeting from the dashboard.
+    @Published public private(set) var greeting = ""
+    /// Oldest first. Your own messages appear at once, `sending` until the server has them.
+    @Published public private(set) var messages: [Message] = []
+    /// The team closed the conversation; writing again reopens it.
+    @Published public private(set) var isClosed = false
+    /// Why the last message wasn't sent; nil once one goes through.
+    @Published public private(set) var problem: Problem?
+    /// Offer "Turn on notifications" now: the app sends replies as notifications (`onNotificationsAllowed`),
+    /// iOS hasn't asked yet, the person has written and hasn't said "Not now".
+    @Published public private(set) var offersNotifications = false
+    /// Notifications were turned on from this chat: say that replies will come as notifications.
+    @Published public private(set) var notificationsTurnedOn = false
+
+    /// Where people wrote from (`paywall`, `profile`), shown in the dashboard and webhooks.
+    public let source: String?
+
+    private let chat: SupportChat?
+    private let session: URLSession
+    private let store: SupportChatTokenStore
+    private let pollInterval: Duration
+    private var token: String?
+    private var identified = false
+    private var lastSeq = 0
+    private var notificationStatus: UNAuthorizationStatus?
+    private var nextLocalID = 0
+
+    /// - Parameters:
+    ///   - chat: nil uses `SupportChat.shared`.
+    ///   - source: Where people wrote from, shown in the dashboard and webhooks.
+    public convenience init(chat: SupportChat? = nil, source: String? = nil) {
+        self.init(chat: chat, source: source, session: .shared, store: KeychainTokenStore(), pollInterval: .seconds(4))
+    }
+
+    init(chat: SupportChat?, source: String?, session: URLSession, store: SupportChatTokenStore, pollInterval: Duration,
+         notificationStatus: UNAuthorizationStatus? = nil) {
+        self.chat = chat
+        self.source = SupportChat.validSource(source)
+        self.session = session
+        self.store = store
+        self.pollInterval = pollInterval
+        self.notificationStatus = notificationStatus
+    }
+
+    private var resolved: SupportChat? { chat ?? SupportChat.shared }
+    private var inboxID: String { resolved?.url.lastPathComponent ?? "" }
+    private var notifyDismissedKey: String { "featureboard-chat:\(inboxID):notify" }
+
+    // MARK: Running
+
+    /// Opens the chat, then looks for replies every few seconds while the app is in front, until the task that
+    /// called it is cancelled (the view went away). Call it from `.task`.
+    public func run() async {
+        SupportChat.visibleChats += 1
+        defer { SupportChat.visibleChats -= 1 }
+        await open()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: pollInterval)
+            if Task.isCancelled { break }
+            guard phase == .ready, token != nil, UIApplication.shared.applicationState == .active else { continue }
+            await poll()
+        }
+    }
+
+    /// Tries again after `failed`.
+    public func reload() async { await open() }
+
+    private func open() async {
+        guard resolved != nil else { phase = .failed; return }
+        phase = .loading
+        if notificationStatus == nil, resolved?.onNotificationsAllowed != nil {
+            notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        }
+        do {
+            let config: Config = try await call("/config", token: nil)
+            name = config.name
+            greeting = config.greeting
+            await signIn()
+            if let token { try await load(token: token) }
+            phase = .ready
+        } catch {
+            phase = .failed
+        }
+    }
+
+    /// The app's token for a signed-in person wins; without one (or when the app's server can't answer),
+    /// this device's anonymous visitor, if it has written before.
+    private func signIn() async {
+        if let provider = resolved?.tokenProvider, let vouched = try? await provider(), vouched.hasPrefix("rf_cv_") {
+            token = vouched
+            identified = true
+        } else {
+            token = store.token(for: inboxID)
+            identified = false
+        }
+    }
+
+    private func load(token: String) async throws {
+        do {
+            let thread: Thread = try await call("/me", token: token)
+            lastSeq = thread.messages.map(\.seq).max() ?? 0
+            messages = thread.messages.map(\.message)
+            isClosed = thread.conversation?.status == "closed"
+            updateOffer()
+        } catch ChatError.status(401) {
+            forget()
+        }
+    }
+
+    private func poll() async {
+        guard let token else { return }
+        do {
+            let thread: Thread = try await call("/me?after=\(lastSeq)", token: token)
+            isClosed = thread.conversation?.status == "closed"
+            merge(thread.messages)
+        } catch ChatError.status(401) {
+            forget()
+        } catch {
+            // A missed look; the next one catches up.
+        }
+    }
+
+    /// The token no longer opens the conversation: an anonymous one starts over when the person writes;
+    /// a signed-in person gets a fresh one from the app's server.
+    private func forget() {
+        if !identified { store.setToken(nil, for: inboxID) }
+        token = nil
+        lastSeq = 0
+        messages = []
+    }
+
+    // MARK: Writing
+
+    /// Sends a message, shown at once as `sending`. Returns false when it wasn't sent (`problem` says why); the
+    /// message stays in the list as `failed`, for `retry(_:)`.
+    @discardableResult
+    public func send(_ text: String) async -> Bool {
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return false }
+        nextLocalID += 1
+        let local = Message(id: "local-\(nextLocalID)", sender: .visitor, authorName: nil, body: body, createdAt: Date(),
+                            delivery: .sending, seq: .max)
+        messages.append(local)
+        return await deliver(local)
+    }
+
+    /// Sends a `failed` message again.
+    @discardableResult
+    public func retry(_ message: Message) async -> Bool {
+        guard message.delivery == .failed, let index = messages.firstIndex(where: { $0.id == message.id }) else { return false }
+        messages[index].delivery = .sending
+        return await deliver(messages[index])
+    }
+
+    private func deliver(_ local: Message) async -> Bool {
+        problem = nil
+        do {
+            if token == nil, identified || resolved?.tokenProvider != nil { await signIn() }
+            if token == nil {
+                let created: Created = try await call("/visitors", token: nil, method: "POST", body: [:])
+                token = created.token
+                identified = false
+                store.setToken(created.token, for: inboxID)
+            }
+            guard let token else { throw ChatError.connection }
+            var body = ["body": local.body]
+            if let source { body["source"] = source }
+            let sent: Sent = try await call("/messages", token: token, method: "POST", body: body)
+            messages.removeAll { $0.id == local.id }
+            isClosed = false
+            merge([sent.message])
+            updateOffer()
+            return true
+        } catch {
+            if let index = messages.firstIndex(where: { $0.id == local.id }) { messages[index].delivery = .failed }
+            switch error {
+            case ChatError.status(429): problem = .tooFast
+            case ChatError.status(let code) where (400..<500).contains(code): problem = .rejected
+            default: problem = .connection
+            }
+            if case ChatError.status(401) = error { forget() }
+            return false
+        }
+    }
+
+    /// New messages from the server go in order; the ones still being sent stay last.
+    private func merge(_ incoming: [MessageJSON]) {
+        guard !incoming.isEmpty else { return }
+        lastSeq = max(lastSeq, incoming.map(\.seq).max() ?? 0)
+        let ids = Set(incoming.map(\.id))
+        var next = messages.filter { !ids.contains($0.id) }
+        next.append(contentsOf: incoming.map(\.message))
+        messages = next.sorted { $0.seq < $1.seq }
+    }
+
+    // MARK: Notifications
+
+    /// Asks iOS for notifications; on a yes, calls the app's `onNotificationsAllowed`.
+    public func turnOnNotifications() async {
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        notificationStatus = granted ? .authorized : .denied
+        if granted {
+            notificationsTurnedOn = true
+            await resolved?.onNotificationsAllowed?()
+        } else {
+            UserDefaults.standard.set(true, forKey: notifyDismissedKey)
+        }
+        updateOffer()
+    }
+
+    /// "Not now": the offer doesn't come back in this chat on this device.
+    public func declineNotifications() {
+        UserDefaults.standard.set(true, forKey: notifyDismissedKey)
+        updateOffer()
+    }
+
+    private func updateOffer() {
+        let wrote = messages.contains { $0.isMine && $0.delivery == .sent }
+        offersNotifications = resolved?.onNotificationsAllowed != nil && notificationStatus == .notDetermined && wrote
+            && !notificationsTurnedOn && !UserDefaults.standard.bool(forKey: notifyDismissedKey)
+    }
+
+    // MARK: The chat API
+
+    private enum ChatError: Error { case status(Int), connection }
+
+    private func call<T: Decodable>(_ path: String, token: String?, method: String = "GET", body: [String: String]? = nil) async throws -> T {
+        guard let base = resolved.flatMap(Self.apiBase),
+              let url = URL(string: base.absoluteString + path) else { throw ChatError.connection }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(body)
+        }
+        let data: Data, response: URLResponse
+        do { (data, response) = try await session.data(for: request) } catch { throw ChatError.connection }
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw ChatError.connection }
+        guard (200..<300).contains(status) else { throw ChatError.status(status) }
+        do { return try Self.decoder.decode(T.self, from: data) } catch { throw ChatError.connection }
+    }
+
+    /// `https://host/chat/<id>` → `https://host/api/v1/chats/<id>`.
+    static func apiBase(_ chat: SupportChat) -> URL? {
+        guard var components = URLComponents(url: chat.url, resolvingAgainstBaseURL: false) else { return nil }
+        let id = chat.url.lastPathComponent
+        guard !id.isEmpty, id != "/",
+              let escaped = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) else { return nil }
+        components.percentEncodedPath = "/api/v1/chats/\(escaped)"
+        components.query = nil
+        components.fragment = nil
+        return components.url
+    }
+
+    private static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            if let date = try? Date(text, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)) { return date }
+            if let date = try? Date(text, strategy: .iso8601) { return date }
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Not a date: \(text)"))
+        }
+        return decoder
+    }()
+
+    private struct Config: Decodable { let name: String; let greeting: String }
+    private struct Conversation: Decodable { let id: String; let status: String }
+    private struct Thread: Decodable { let conversation: Conversation?; let messages: [MessageJSON] }
+    private struct Created: Decodable { let token: String }
+    private struct Sent: Decodable { let message: MessageJSON }
+    private struct MessageJSON: Decodable {
+        let id: String
+        let seq: Int
+        let sender: String
+        let authorName: String?
+        let body: String
+        let createdAt: Date
+
+        var message: Message {
+            Message(id: id, sender: Message.Sender(rawValue: sender) ?? .team, authorName: authorName, body: body,
+                    createdAt: createdAt, delivery: .sent, seq: seq)
+        }
+    }
+}
+
+/// Where an anonymous visitor's token is kept between launches.
+protocol SupportChatTokenStore {
+    func token(for inbox: String) -> String?
+    func setToken(_ token: String?, for inbox: String)
+}
+
+/// The Keychain, this device only: the token reads the conversation, so it isn't left in plain defaults.
+struct KeychainTokenStore: SupportChatTokenStore {
+    private func query(_ inbox: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "FeatureBoard.SupportChat",
+         kSecAttrAccount as String: inbox]
+    }
+
+    func token(for inbox: String) -> String? {
+        var query = query(inbox)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func setToken(_ token: String?, for inbox: String) {
+        SecItemDelete(query(inbox) as CFDictionary)
+        guard let token, let data = token.data(using: .utf8) else { return }
+        var item = query(inbox)
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(item as CFDictionary, nil)
+    }
+}

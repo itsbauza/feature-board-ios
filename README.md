@@ -93,6 +93,28 @@ SupportChatButton("Support", source: "profile")      // top corner of the profil
 
 Each opens the chat in a sheet with its own ✕. For Superwall or RevenueCat paywalls, call `SupportChat.present(source: "paywall")` from their custom-action callback. Pass `tokenProvider` to identify signed-in users with a visitor token from your backend; without it people write anonymously and find their conversation again next time.
 
+### Your own chat screen
+
+To draw the chat in your app's design (Liquid Glass, your bubbles, your words), use `SupportChatSession`: the same conversation, without a screen.
+
+```swift
+struct MyChat: View {
+    @StateObject private var chat = SupportChatSession(source: "profile")
+    @State private var draft = ""
+
+    var body: some View {
+        ScrollView { ForEach(chat.messages) { Text($0.body) } }
+            .safeAreaInset(edge: .bottom) {
+                TextField("Write a message…", text: $draft)
+                    .onSubmit { let text = draft; draft = ""; Task { await chat.send(text) } }
+            }
+            .task { await chat.run() }   // loads, then looks for replies every few seconds
+    }
+}
+```
+
+`phase` says when it's loading or couldn't open (`reload()` tries again); each message has its `sender`, `authorName`, `createdAt` and `delivery` (`sending`, `sent`, or `failed` for `retry(_:)`); `problem` says why one wasn't sent. With `onNotificationsAllowed` set, `offersNotifications` turns true after the first message: call `turnOnNotifications()` or `declineNotifications()`. An anonymous visitor's token stays in the Keychain, so the conversation comes back next time. For a tapped reply notification, `SupportChat.present { MyChat() }` shows your screen over whatever is open.
+
 ## Notes
 
 - Present it inside your own navigation or sheet; keep the normal safe area and keyboard layout.
