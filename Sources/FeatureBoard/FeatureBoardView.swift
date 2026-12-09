@@ -164,6 +164,10 @@ struct BoardWebView: UIViewRepresentable {
     var persistentStorage = false
     /// The page's own ✕, shown only when this is set (the chat presented as a sheet).
     var onClose: (() -> Void)? = nil
+    /// The chat's notification offer: "ask" shows it, "off" asks for nothing (not even an email). nil: no offer.
+    var notifications: String? = nil
+    /// Runs when people tap "Turn on notifications"; the page hears back whether they allowed them.
+    var onEnableNotifications: (@MainActor () async -> Bool)? = nil
 
     private var loadURL: URL {
         guard !query.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
@@ -185,9 +189,15 @@ struct BoardWebView: UIViewRepresentable {
                 source: "window.FeatureBoardAppearance = \(appearanceJSON);",
                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
-        if onContactSupport != nil || onClose != nil {
+        var capabilities: [String: Any] = [:]
+        if onContactSupport != nil { capabilities["contactSupport"] = true }
+        if onClose != nil { capabilities["close"] = true }
+        if let notifications { capabilities["notifications"] = notifications }
+        if !capabilities.isEmpty, let data = try? JSONSerialization.data(withJSONObject: capabilities, options: [.sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            // JSON of booleans and fixed strings is a valid script literal.
             configuration.userContentController.addUserScript(WKUserScript(
-                source: "window.FeatureBoardHostCapabilities = { contactSupport: \(onContactSupport != nil), close: \(onClose != nil) };",
+                source: "window.FeatureBoardHostCapabilities = \(json);",
                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -280,6 +290,14 @@ struct BoardWebView: UIViewRepresentable {
                   let body = message.body as? [String: Any] else { return }
             if body["type"] as? String == "contactSupport" { parent.onContactSupport?(); return }
             if body["type"] as? String == "close" { parent.onClose?(); return }
+            if body["type"] as? String == "enableNotifications", let enable = parent.onEnableNotifications {
+                Task { @MainActor [weak self] in
+                    let granted = await enable()
+                    guard let self, let webView, matchesOrigin(webView.url) else { return }
+                    _ = try? await webView.callAsyncJavaScript("window.FeatureBoard.setNotifications(granted);", arguments: ["granted": granted], contentWorld: .page)
+                }
+                return
+            }
             guard body["type"] as? String == "tokenRequired", tokenTask == nil, let tokenProvider = parent.tokenProvider else { return }
             let currentGeneration = generation
             tokenTask = Task { @MainActor [weak self] in

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /// Your support chat: its link, its look and, optionally, who is writing. Set `SupportChat.shared` once
 /// at launch, then put a `SupportChatButton` on your paywall, profile or settings.
@@ -12,17 +13,24 @@ public struct SupportChat {
     /// Returns a visitor token (`rf_cv_…`) from YOUR backend for a signed-in user, so you know who
     /// is writing. nil: people write anonymously and the chat offers to keep their email.
     public var tokenProvider: (@MainActor () async throws -> String)?
+    /// Set when your app sends chat replies as push notifications. The chat then never asks for an
+    /// email: after the first message it offers "Turn on notifications" (only while iOS hasn't asked
+    /// yet), requests permission itself and calls this once people allow them. Register for remote
+    /// notifications here and send the device token to your backend.
+    public var onNotificationsAllowed: (@MainActor () async -> Void)?
 
     public init(
         url: URL,
         appearance: FeatureBoardAppearance? = nil,
         allowLocalhostHTTP: Bool = false,
-        tokenProvider: (@MainActor () async throws -> String)? = nil
+        tokenProvider: (@MainActor () async throws -> String)? = nil,
+        onNotificationsAllowed: (@MainActor () async -> Void)? = nil
     ) {
         self.url = url
         self.appearance = appearance
         self.allowLocalhostHTTP = allowLocalhostHTTP
         self.tokenProvider = tokenProvider
+        self.onNotificationsAllowed = onNotificationsAllowed
     }
 
     /// Used by every button and view that isn't given a chat of its own.
@@ -68,6 +76,8 @@ public struct SupportChatView: View {
     @State private var isLoading = true
     @State private var failed = false
     @State private var retryID = UUID()
+    /// "ask" or "off" once read from iOS; the page needs it before it loads.
+    @State private var notificationOffer: String?
 
     /// - Parameters:
     ///   - chat: nil uses `SupportChat.shared`.
@@ -81,23 +91,31 @@ public struct SupportChatView: View {
     public var body: some View {
         if let chat = chat ?? SupportChat.shared {
             ZStack(alignment: .topLeading) {
-                BoardWebView(
-                    url: chat.url,
-                    allowLocalhostHTTP: chat.allowLocalhostHTTP,
-                    appearanceJSON: chat.appearance?.json(),
-                    tokenProvider: chat.tokenProvider,
-                    onContactSupport: nil,
-                    onLoading: { isLoading = $0 },
-                    onFailure: { failed = true; isLoading = false },
-                    onCanGoBack: { _ in },
-                    // Without a session the chat is simply anonymous.
-                    onSignIn: { _ in },
-                    query: SupportChat.validSource(source).map { [URLQueryItem(name: "source", value: $0)] } ?? [],
-                    persistentStorage: true,
-                    onClose: close
-                )
-                .id(retryID)
-                .opacity(failed ? 0 : 1)
+                if chat.onNotificationsAllowed != nil && notificationOffer == nil {
+                    Color.clear.task { notificationOffer = await Self.notificationOffer() }
+                } else {
+                    BoardWebView(
+                        url: chat.url,
+                        allowLocalhostHTTP: chat.allowLocalhostHTTP,
+                        appearanceJSON: chat.appearance?.json(),
+                        tokenProvider: chat.tokenProvider,
+                        onContactSupport: nil,
+                        onLoading: { isLoading = $0 },
+                        onFailure: { failed = true; isLoading = false },
+                        onCanGoBack: { _ in },
+                        // Without a session the chat is simply anonymous.
+                        onSignIn: { _ in },
+                        query: SupportChat.validSource(source).map { [URLQueryItem(name: "source", value: $0)] } ?? [],
+                        persistentStorage: true,
+                        onClose: close,
+                        notifications: chat.onNotificationsAllowed == nil ? nil : notificationOffer,
+                        onEnableNotifications: chat.onNotificationsAllowed.map { allowed in
+                            { await Self.requestNotifications(then: allowed) }
+                        }
+                    )
+                    .id(retryID)
+                    .opacity(failed ? 0 : 1)
+                }
 
                 if isLoading && !failed {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -127,6 +145,16 @@ public struct SupportChatView: View {
     }
 
     private func close() { if let onClose { onClose() } else { dismiss() } }
+
+    private static func notificationOffer() async -> String {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .notDetermined ? "ask" : "off"
+    }
+
+    private static func requestNotifications(then allowed: @MainActor () async -> Void) async -> Bool {
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        if granted { await allowed() }
+        return granted
+    }
 
     private func closeButton(_ appearance: FeatureBoardAppearance?) -> some View {
         Button(action: close) {
