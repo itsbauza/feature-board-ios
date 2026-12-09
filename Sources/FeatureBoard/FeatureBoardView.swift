@@ -141,13 +141,15 @@ public struct FeatureBoardView: View {
     }
 }
 
+/// The locked-down web view behind both the board and the support chat.
 @MainActor
-private struct BoardWebView: UIViewRepresentable {
+struct BoardWebView: UIViewRepresentable {
     let url: URL
     let allowLocalhostHTTP: Bool
     /// The app's colors, read by the page before it draws; nil keeps the board's own theme.
     let appearanceJSON: String?
-    let tokenProvider: @MainActor () async throws -> String
+    /// nil: the page never gets a session from the app (an anonymous support chat).
+    let tokenProvider: (@MainActor () async throws -> String)?
     /// The board's "Contact us" link, shown only when the app passes `contactSupport`.
     let onContactSupport: (() -> Void)?
     let onLoading: (Bool) -> Void
@@ -156,12 +158,24 @@ private struct BoardWebView: UIViewRepresentable {
     let onCanGoBack: (Bool) -> Void
     /// nil once a session was handed to the board, otherwise why none could be fetched.
     let onSignIn: ((any Error)?) -> Void
+    /// Added to `url` when it loads (the chat's `source`). Never credentials.
+    var query: [URLQueryItem] = []
+    /// Keeps the page's local storage between launches: an anonymous chat visitor finds their conversation again.
+    var persistentStorage = false
+    /// The page's own ✕, shown only when this is set (the chat presented as a sheet).
+    var onClose: (() -> Void)? = nil
+
+    private var loadURL: URL {
+        guard !query.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        components.queryItems = query
+        return components.url ?? url
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = persistentStorage ? .default() : .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.add(context.coordinator, name: "featureBoard")
@@ -171,9 +185,9 @@ private struct BoardWebView: UIViewRepresentable {
                 source: "window.FeatureBoardAppearance = \(appearanceJSON);",
                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
-        if onContactSupport != nil {
+        if onContactSupport != nil || onClose != nil {
             configuration.userContentController.addUserScript(WKUserScript(
-                source: "window.FeatureBoardHostCapabilities = { contactSupport: true };",
+                source: "window.FeatureBoardHostCapabilities = { contactSupport: \(onContactSupport != nil), close: \(onClose != nil) };",
                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -192,7 +206,7 @@ private struct BoardWebView: UIViewRepresentable {
             Task { @MainActor in coordinator?.parent.onCanGoBack(canGoBack) }
         }
         if context.coordinator.isConfiguredURLSafe {
-            webView.load(URLRequest(url: url))
+            webView.load(URLRequest(url: loadURL))
         } else {
             Task { @MainActor in onFailure() }
         }
@@ -206,7 +220,7 @@ private struct BoardWebView: UIViewRepresentable {
             context.coordinator.invalidate()
             context.coordinator.loadedURL = url
             if context.coordinator.isConfiguredURLSafe {
-                uiView.load(URLRequest(url: url))
+                uiView.load(URLRequest(url: loadURL))
             } else {
                 uiView.stopLoading()
                 Task { @MainActor in onFailure() }
@@ -265,13 +279,14 @@ private struct BoardWebView: UIViewRepresentable {
                   matchesOrigin(message.frameInfo.request.url), matchesOrigin(webView?.url),
                   let body = message.body as? [String: Any] else { return }
             if body["type"] as? String == "contactSupport" { parent.onContactSupport?(); return }
-            guard body["type"] as? String == "tokenRequired", tokenTask == nil else { return }
+            if body["type"] as? String == "close" { parent.onClose?(); return }
+            guard body["type"] as? String == "tokenRequired", tokenTask == nil, let tokenProvider = parent.tokenProvider else { return }
             let currentGeneration = generation
             tokenTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 defer { if generation == currentGeneration { tokenTask = nil } }
                 do {
-                    let token = try await parent.tokenProvider()
+                    let token = try await tokenProvider()
                     try Task.checkCancellation()
                     guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                           token.count <= 8_192, !token.contains("\r"), !token.contains("\n") else {

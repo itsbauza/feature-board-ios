@@ -80,6 +80,19 @@ FeatureBoardView(
 
 `onCanGoBackChange` reports when the board shows a request or the new-request form, which have their own back button; hiding yours meanwhile keeps a single back button on screen.
 
+## Support chat on your paywall and profile
+
+If you created a [support chat](../../docs/chat.md), the same package shows it. Set it once at launch, then add the buttons:
+
+```swift
+SupportChat.shared = SupportChat(url: URL(string: "https://feedbapp.beltech.es/chat/my-app")!, appearance: myAppearance)
+
+SupportChatButton(style: .icon, source: "paywall")   // next to the paywall's ✕
+SupportChatButton("Support", source: "profile")      // top corner of the profile
+```
+
+Each opens the chat in a sheet with its own ✕. For Superwall or RevenueCat paywalls, call `SupportChat.present(source: "paywall")` from their custom-action callback. Pass `tokenProvider` to identify signed-in users with a visitor token from your backend; without it people write anonymously and find their conversation again next time.
+
 ## Notes
 
 - Present it inside your own navigation or sheet; keep the normal safe area and keyboard layout.
