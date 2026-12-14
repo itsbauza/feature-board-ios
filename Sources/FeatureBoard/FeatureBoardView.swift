@@ -166,6 +166,8 @@ struct BoardWebView: UIViewRepresentable {
     var onClose: (() -> Void)? = nil
     /// The chat's notification offer: "ask" shows it, "off" asks for nothing (not even an email). nil: no offer.
     var notifications: String? = nil
+    /// Whether this device gets the app's notifications ("on", "off", "not_asked"), for the team to see.
+    var notificationStatus: String? = nil
     /// Runs when people tap "Turn on notifications"; the page hears back whether they allowed them.
     var onEnableNotifications: (@MainActor () async -> Bool)? = nil
     /// A chat card's "View offer" was tapped: the app shows the offer with this ID. nil: the page says to open the app.
@@ -195,6 +197,7 @@ struct BoardWebView: UIViewRepresentable {
         if onContactSupport != nil { capabilities["contactSupport"] = true }
         if onClose != nil { capabilities["close"] = true }
         if let notifications { capabilities["notifications"] = notifications }
+        if let notificationStatus { capabilities["notificationStatus"] = notificationStatus }
         if onOpenOffer != nil { capabilities["offers"] = true }
         if !capabilities.isEmpty, let data = try? JSONSerialization.data(withJSONObject: capabilities, options: [.sortedKeys]),
            let json = String(data: data, encoding: .utf8) {

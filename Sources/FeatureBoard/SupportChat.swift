@@ -74,12 +74,29 @@ public struct SupportChat {
     /// How many `SupportChatView`s and running `SupportChatSession`s are on screen, however they were presented.
     @MainActor static var visibleChats = 0
 
+    /// What iOS says now; reading it never shows a prompt.
+    static func notificationStatus() async -> UNAuthorizationStatus {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
     /// What the chat page accepts as `?source=`; anything else is left out.
     static func validSource(_ source: String?) -> String? {
         guard let source, (1...64).contains(source.count),
               source.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) && $0.isASCII || "_.:/-".unicodeScalars.contains($0) })
         else { return nil }
         return source
+    }
+}
+
+extension UNAuthorizationStatus {
+    /// How the team sees it, in the chat API's words. Quiet (provisional) notifications count as on.
+    var reported: String? {
+        switch self {
+        case .authorized, .provisional, .ephemeral: "on"
+        case .denied: "off"
+        case .notDetermined: "not_asked"
+        @unknown default: nil
+        }
     }
 }
 
@@ -93,8 +110,8 @@ public struct SupportChatView: View {
     @State private var isLoading = true
     @State private var failed = false
     @State private var retryID = UUID()
-    /// "ask" or "off" once read from iOS; the page needs it before it loads.
-    @State private var notificationOffer: String?
+    /// Read from iOS without asking for anything; the page needs it before it loads.
+    @State private var notificationStatus: UNAuthorizationStatus?
 
     /// - Parameters:
     ///   - chat: nil uses `SupportChat.shared`.
@@ -108,8 +125,8 @@ public struct SupportChatView: View {
     public var body: some View {
         if let chat = chat ?? SupportChat.shared {
             ZStack(alignment: .topLeading) {
-                if chat.onNotificationsAllowed != nil && notificationOffer == nil {
-                    Color.clear.task { notificationOffer = await Self.notificationOffer() }
+                if notificationStatus == nil {
+                    Color.clear.task { notificationStatus = await SupportChat.notificationStatus() }
                 } else {
                     BoardWebView(
                         url: chat.url,
@@ -125,7 +142,8 @@ public struct SupportChatView: View {
                         query: SupportChat.validSource(source).map { [URLQueryItem(name: "source", value: $0)] } ?? [],
                         persistentStorage: true,
                         onClose: close,
-                        notifications: chat.onNotificationsAllowed == nil ? nil : notificationOffer,
+                        notifications: chat.onNotificationsAllowed == nil ? nil : notificationStatus == .notDetermined ? "ask" : "off",
+                        notificationStatus: notificationStatus?.reported,
                         onEnableNotifications: chat.onNotificationsAllowed.map { allowed in
                             { await Self.requestNotifications(then: allowed) }
                         },
@@ -165,10 +183,6 @@ public struct SupportChatView: View {
     }
 
     private func close() { if let onClose { onClose() } else { dismiss() } }
-
-    private static func notificationOffer() async -> String {
-        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .notDetermined ? "ask" : "off"
-    }
 
     private static func requestNotifications(then allowed: @MainActor () async -> Void) async -> Bool {
         let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false

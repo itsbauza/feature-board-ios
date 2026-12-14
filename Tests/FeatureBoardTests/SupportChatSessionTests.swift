@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 @testable import FeatureBoard
 
@@ -47,13 +48,14 @@ final class SupportChatSessionTests: XCTestCase {
         store = MemoryStore()
     }
 
-    private func session(tokenProvider: (@MainActor () async throws -> String)? = nil, notifications: Bool = false) -> SupportChatSession {
+    private func session(tokenProvider: (@MainActor () async throws -> String)? = nil, notifications: Bool = false,
+                         status: UNAuthorizationStatus = .notDetermined) -> SupportChatSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubServer.self]
         let chat = SupportChat(url: URL(string: "https://chat.example/chat/fodmi")!, tokenProvider: tokenProvider,
                                onNotificationsAllowed: notifications ? {} : nil)
         return SupportChatSession(chat: chat, source: "paywall-gate", session: URLSession(configuration: configuration), store: store,
-                                  pollInterval: .milliseconds(20), notificationStatus: .notDetermined)
+                                  pollInterval: .milliseconds(20), notificationStatus: { status })
     }
 
     func testTheAPILivesBesideTheChatLink() {
@@ -83,7 +85,7 @@ final class SupportChatSessionTests: XCTestCase {
         XCTAssertEqual(chat.messages.map(\.body), ["Hello"])
         XCTAssertEqual(chat.messages.first?.delivery, .sent)
         XCTAssertEqual(store.tokens["fodmi"], "rf_cv_new")
-        let post = StubServer.requests.last!
+        let post = StubServer.requests.last { $0.url!.path.hasSuffix("/messages") }!
         XCTAssertEqual(post.value(forHTTPHeaderField: "Authorization"), "Bearer rf_cv_new")
         XCTAssertEqual(try JSONSerialization.jsonObject(with: post.httpBody!) as? [String: String], ["body": "Hello", "source": "paywall-gate"])
     }
@@ -176,6 +178,34 @@ final class SupportChatSessionTests: XCTestCase {
         chat.declineNotifications()
         XCTAssertFalse(chat.offersNotifications)
         UserDefaults.standard.removeObject(forKey: "featureboard-chat:fodmi:notify")
+    }
+
+    func testTheTeamLearnsWhetherNotificationsAreOnOncePerOpening() async {
+        StubServer.handler = { request in
+            switch (request.httpMethod, request.url!.path) {
+            case ("GET", "/api/v1/chats/fodmi/config"): (200, #"{"id":"fodmi","name":"Fodmi","accentColor":"black","greeting":"Hi"}"#)
+            case ("GET", "/api/v1/chats/fodmi/me"): (200, #"{"visitor":{},"conversation":null,"messages":[]}"#)
+            case ("POST", "/api/v1/chats/fodmi/messages"): (201, #"{"conversationId":"c1","message":\#(message(1, "visitor", "Hey"))}"#)
+            // A server that doesn't know the field yet: the chat goes on.
+            default: (400, "{}")
+            }
+        }
+        store.tokens["fodmi"] = "rf_cv_kept"
+        let chat = session(status: .denied)
+        await chat.reload()
+        XCTAssertEqual(chat.phase, .ready)
+        let sent = await chat.send("Hey")
+        XCTAssertTrue(sent)
+        await chat.reload()
+        let reports = StubServer.requests.filter { $0.httpMethod == "PATCH" }
+        XCTAssertEqual(reports.map(\.url!.path), ["/api/v1/chats/fodmi/me"])
+        XCTAssertEqual(reports.first?.value(forHTTPHeaderField: "Authorization"), "Bearer rf_cv_kept")
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: reports[0].httpBody!) as? [String: String], ["notifications": "off"])
+    }
+
+    func testEveryPermissionHasAWordForTheTeam() {
+        XCTAssertEqual([UNAuthorizationStatus.authorized, .provisional, .ephemeral, .denied, .notDetermined].map(\.reported),
+                       ["on", "on", "on", "off", "not_asked"])
     }
 
     func testTheChatFailsToOpenWithoutAConnection() async {

@@ -93,6 +93,8 @@ SupportChatButton("Support", source: "profile")      // top corner of the profil
 
 Each opens the chat in a sheet with its own ✕. For Superwall or RevenueCat paywalls, call `SupportChat.present(source: "paywall")` from their custom-action callback. Pass `tokenProvider` to identify signed-in users with a visitor token from your backend; without it people write anonymously and find their conversation again next time.
 
+When the chat opens, the SDK tells your team whether the person has your app's notifications on, off or not asked yet. It reads the setting without showing a prompt, on your own chat screen too.
+
 ### Your own chat screen
 
 To draw the chat in your app's design (Liquid Glass, your bubbles, your words), use `SupportChatSession`: the same conversation, without a screen.

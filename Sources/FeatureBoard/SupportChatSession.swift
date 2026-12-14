@@ -106,7 +106,11 @@ public final class SupportChatSession: ObservableObject {
     private var token: String?
     private var identified = false
     private var lastSeq = 0
+    private let readNotificationStatus: () async -> UNAuthorizationStatus
     private var notificationStatus: UNAuthorizationStatus?
+    /// The last status told to the server, and with which token: each is sent once, so two devices open at the same
+    /// time don't keep correcting each other.
+    private var reportedStatus: String?
     private var nextLocalID = 0
 
     /// - Parameters:
@@ -117,13 +121,13 @@ public final class SupportChatSession: ObservableObject {
     }
 
     init(chat: SupportChat?, source: String?, session: URLSession, store: SupportChatTokenStore, pollInterval: Duration,
-         notificationStatus: UNAuthorizationStatus? = nil) {
+         notificationStatus: @escaping () async -> UNAuthorizationStatus = SupportChat.notificationStatus) {
         self.chat = chat
         self.source = SupportChat.validSource(source)
         self.session = session
         self.store = store
         self.pollInterval = pollInterval
-        self.notificationStatus = notificationStatus
+        self.readNotificationStatus = notificationStatus
     }
 
     private var resolved: SupportChat? { chat ?? SupportChat.shared }
@@ -152,9 +156,7 @@ public final class SupportChatSession: ObservableObject {
     private func open() async {
         guard resolved != nil else { phase = .failed; return }
         phase = .loading
-        if notificationStatus == nil, resolved?.onNotificationsAllowed != nil {
-            notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        }
+        notificationStatus = await readNotificationStatus()
         do {
             let config: Config = try await call("/config", token: nil)
             name = config.name
@@ -162,6 +164,7 @@ public final class SupportChatSession: ObservableObject {
             await signIn()
             if let token { try await load(token: token) }
             phase = .ready
+            await reportNotifications()
         } catch {
             phase = .failed
         }
@@ -254,6 +257,7 @@ public final class SupportChatSession: ObservableObject {
             isClosed = false
             merge([sent.message])
             updateOffer()
+            Task { await reportNotifications() }
             return true
         } catch {
             if let index = messages.firstIndex(where: { $0.id == local.id }) { messages[index].delivery = .failed }
@@ -302,6 +306,17 @@ public final class SupportChatSession: ObservableObject {
             UserDefaults.standard.set(true, forKey: notifyDismissedKey)
         }
         updateOffer()
+        await reportNotifications()
+    }
+
+    /// Tells the team whether this person gets the app's notifications. Extra information: the chat works the same
+    /// when it can't be sent, or when the server is older and doesn't know it.
+    private func reportNotifications() async {
+        guard let token, let status = notificationStatus?.reported else { return }
+        let report = "\(token):\(status)"
+        guard reportedStatus != report else { return }
+        reportedStatus = report
+        let _: Ignored? = try? await call("/me", token: token, method: "PATCH", body: ["notifications": status])
     }
 
     /// "Not now": the offer doesn't come back in this chat on this device.
@@ -365,6 +380,7 @@ public final class SupportChatSession: ObservableObject {
     private struct Conversation: Decodable { let id: String; let status: String }
     private struct Thread: Decodable { let conversation: Conversation?; let messages: [MessageJSON] }
     private struct Created: Decodable { let token: String }
+    private struct Ignored: Decodable {}
     private struct Sent: Decodable { let message: MessageJSON }
     private struct MessageJSON: Decodable {
         let id: String
