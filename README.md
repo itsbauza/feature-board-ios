@@ -115,7 +115,7 @@ struct MyChat: View {
 }
 ```
 
-`phase` says when it's loading or couldn't open (`reload()` tries again); each message has its `sender`, `authorName`, `createdAt` and `delivery` (`sending`, `sent`, or `failed` for `retry(_:)`); `problem` says why one wasn't sent. With `onNotificationsAllowed` set, `offersNotifications` turns true after the first message: call `turnOnNotifications()` or `declineNotifications()`. An anonymous visitor's token stays in the Keychain, so the conversation comes back next time. For a tapped reply notification, `SupportChat.present { MyChat() }` shows your screen over whatever is open.
+`phase` says when it's loading or couldn't open (`reload()` tries again); each message has its `sender`, `authorName`, `createdAt` and `delivery` (`sending`, `sent`, or `failed` for `retry(_:)`); `problem` says why one wasn't sent. `isRead` turns true on the person's messages once your team has read them, for ticks like WhatsApp's; a `sent` one is already in your inbox. In return, your team sees what the person has read: messages count as read while `run()` is running and the app is in front, so call it only from the chat's own screen. With `onNotificationsAllowed` set, `offersNotifications` turns true after the first message: call `turnOnNotifications()` or `declineNotifications()`. An anonymous visitor's token stays in the Keychain, so the conversation comes back next time. For a tapped reply notification, `SupportChat.present { MyChat() }` shows your screen over whatever is open.
 
 ### Offers and reviews
 
