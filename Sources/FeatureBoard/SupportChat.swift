@@ -13,6 +13,11 @@ public struct SupportChat {
     /// Returns a visitor token (`rf_cv_…`) from YOUR backend for a signed-in user, so you know who
     /// is writing. nil: people write anonymously and the chat offers to keep their email.
     public var tokenProvider: (@MainActor () async throws -> String)?
+    /// For the count on a signed-in user's support button: returns how many team messages they haven't seen, from YOUR
+    /// backend (`POST /api/v1/chats/<chatId>/unread` with the user's ID). It is its own call because asking
+    /// `tokenProvider` would add everyone who opens your app to the inbox. nil: only this device's anonymous
+    /// conversation is counted.
+    public var unreadProvider: (@MainActor () async throws -> Int)?
     /// Set when your app sends chat replies as push notifications. The chat then never asks for an
     /// email: after the first message it offers "Turn on notifications" (only while iOS hasn't asked
     /// yet), requests permission itself and calls this once people allow them. Register for remote
@@ -28,6 +33,7 @@ public struct SupportChat {
         appearance: FeatureBoardAppearance? = nil,
         allowLocalhostHTTP: Bool = false,
         tokenProvider: (@MainActor () async throws -> String)? = nil,
+        unreadProvider: (@MainActor () async throws -> Int)? = nil,
         onNotificationsAllowed: (@MainActor () async -> Void)? = nil,
         onOffer: (@MainActor (_ offerId: String) -> Void)? = nil
     ) {
@@ -35,6 +41,7 @@ public struct SupportChat {
         self.appearance = appearance
         self.allowLocalhostHTTP = allowLocalhostHTTP
         self.tokenProvider = tokenProvider
+        self.unreadProvider = unreadProvider
         self.onNotificationsAllowed = onNotificationsAllowed
         self.onOffer = onOffer
     }
@@ -134,7 +141,10 @@ public struct SupportChatView: View {
                         appearanceJSON: chat.appearance?.json(),
                         tokenProvider: chat.tokenProvider,
                         onContactSupport: nil,
-                        onLoading: { isLoading = $0 },
+                        onLoading: { loading in
+                            isLoading = loading
+                            if !loading && !failed && isShared { SupportChat.unread.clear() }
+                        },
                         onFailure: { failed = true; isLoading = false },
                         onCanGoBack: { _ in },
                         // Without a session the chat is simply anonymous.
@@ -147,7 +157,8 @@ public struct SupportChatView: View {
                         onEnableNotifications: chat.onNotificationsAllowed.map { allowed in
                             { await Self.requestNotifications(then: allowed) }
                         },
-                        onOpenOffer: chat.onOffer
+                        onOpenOffer: chat.onOffer,
+                        onAnonymousToken: { SupportChat.unread.keepWebToken($0, for: chat.url.lastPathComponent) }
                     )
                     .id(retryID)
                     .opacity(failed ? 0 : 1)
@@ -181,6 +192,9 @@ public struct SupportChatView: View {
             Text("Set SupportChat.shared before showing the support chat.").padding()
         }
     }
+
+    /// The count belongs to `SupportChat.shared`; another chat doesn't clear it.
+    private var isShared: Bool { chat == nil || chat?.url == SupportChat.shared?.url }
 
     private func close() { if let onClose { onClose() } else { dismiss() } }
 
@@ -218,6 +232,7 @@ public struct SupportChatButton: View {
     private let source: String?
     private let chat: SupportChat?
     @State private var isPresented = false
+    @ObservedObject private var unread = SupportChat.unread
 
     public init(_ title: LocalizedStringKey = "Support", style: Style = .label, source: String? = nil, chat: SupportChat? = nil) {
         self.title = title
@@ -232,6 +247,7 @@ public struct SupportChatButton: View {
             switch style {
             case .icon:
                 SupportChatIcon(size: 26)
+                    .overlay(alignment: .topTrailing) { badge.offset(x: 9, y: -7) }
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             case .label:
@@ -245,14 +261,19 @@ public struct SupportChatButton: View {
                 .background(Capsule().fill(appearance?.surface ?? Color(uiColor: .secondarySystemGroupedBackground)))
                 .overlay(Capsule().strokeBorder(appearance?.separator ?? Color(uiColor: .separator), lineWidth: 1))
                 .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
+                .overlay(alignment: .topTrailing) { badge.offset(x: 2, y: -5) }
             }
         }
         .buttonStyle(.plain)
         .foregroundStyle(appearance?.text ?? .primary)
         .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(verbatim: chat != nil || unread.count == 0 ? "" : unread.count == 1 ? "1 new message" : "\(unread.count) new messages"))
         .accessibilityIdentifier("supportChat.button")
         .supportChat(isPresented: $isPresented, source: source, chat: chat)
     }
+
+    /// The count is `SupportChat.shared`'s, so a button for another chat shows none.
+    @ViewBuilder private var badge: some View { if chat == nil { SupportChatBadge() } }
 }
 
 public extension View {

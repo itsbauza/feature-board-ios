@@ -149,14 +149,21 @@ public final class SupportChatSession: ObservableObject {
         SupportChat.visibleChats += 1
         defer { SupportChat.visibleChats -= 1 }
         await open()
+        seen()
         await reportRead()
         while !Task.isCancelled {
             try? await Task.sleep(for: pollInterval)
             if Task.isCancelled { break }
             guard phase == .ready, token != nil, UIApplication.shared.applicationState == .active else { continue }
             await poll()
+            seen()
             await reportRead()
         }
+    }
+
+    /// What is on screen isn't new any more, for the count on the support button.
+    private func seen() {
+        if phase == .ready, resolved?.url == SupportChat.shared?.url { SupportChat.unread.clear() }
     }
 
     /// Tries again after `failed`.

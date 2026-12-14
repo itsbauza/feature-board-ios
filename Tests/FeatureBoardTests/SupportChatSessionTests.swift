@@ -3,7 +3,7 @@ import XCTest
 @testable import FeatureBoard
 
 /// A chat server in memory: answers the visitor API the way Feedbapp does.
-private final class StubServer: URLProtocol {
+final class StubServer: URLProtocol {
     nonisolated(unsafe) static var requests: [URLRequest] = []
     nonisolated(unsafe) static var handler: (URLRequest) -> (Int, String) = { _ in (404, "{}") }
 
@@ -29,7 +29,7 @@ private final class StubServer: URLProtocol {
     override func stopLoading() {}
 }
 
-private final class MemoryStore: SupportChatTokenStore {
+final class MemoryStore: SupportChatTokenStore {
     var tokens: [String: String] = [:]
     func token(for inbox: String) -> String? { tokens[inbox] }
     func setToken(_ token: String?, for inbox: String) { tokens[inbox] = token }

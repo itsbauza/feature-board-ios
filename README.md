@@ -95,6 +95,24 @@ Each opens the chat in a sheet with its own ✕. For Superwall or RevenueCat pay
 
 When the chat opens, the SDK tells your team whether the person has your app's notifications on, off or not asked yet. It reads the setting without showing a prompt, on your own chat screen too.
 
+### New message count
+
+`SupportChatButton` shows a red count of your team's messages the person hasn't seen. It is checked when the button appears and when the app comes to the front, and clears when the chat opens. On your own button, put a `SupportChatBadge`:
+
+```swift
+Button { showsChat = true } label: { SupportChatIcon() }
+    .overlay(alignment: .topTrailing) { SupportChatBadge() }
+```
+
+Read `SupportChat.unread.count` to say it to VoiceOver or show it elsewhere, and call `SupportChat.unread.refresh()` when a reply's push arrives while the app is open, or after someone signs in or out.
+
+For signed-in people, also pass `unreadProvider`: a call to your backend, which asks Feedbapp (`POST /api/v1/chats/<chatId>/unread`, see [the chat docs](../../docs/chat.md#a-bubble-on-your-support-button)). It isn't done with `tokenProvider`, which would add everyone who opens your app to your inbox.
+
+```swift
+SupportChat.shared = SupportChat(url: chatURL, tokenProvider: { try await myBackend.chatToken() },
+                                 unreadProvider: { try await myBackend.chatUnread() })
+```
+
 ### Your own chat screen
 
 To draw the chat in your app's design (Liquid Glass, your bubbles, your words), use `SupportChatSession`: the same conversation, without a screen.
