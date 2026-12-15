@@ -27,6 +27,9 @@ public struct SupportChat {
     /// "View offer" (in the chat sheet, or a `SupportChatCardButton`) this gets that ID: present your paywall for it.
     /// The chat stays open underneath. nil: the chat sheet says "Open the app to see this offer."
     public var onOffer: (@MainActor (_ offerId: String) -> Void)?
+    /// Your feedback board. With one, the support sheet opens on a start screen with your team's photos and two
+    /// buttons, Chat and Feedback; without, it opens the chat directly.
+    public var feedback: SupportFeedback?
 
     public init(
         url: URL,
@@ -35,7 +38,8 @@ public struct SupportChat {
         tokenProvider: (@MainActor () async throws -> String)? = nil,
         unreadProvider: (@MainActor () async throws -> Int)? = nil,
         onNotificationsAllowed: (@MainActor () async -> Void)? = nil,
-        onOffer: (@MainActor (_ offerId: String) -> Void)? = nil
+        onOffer: (@MainActor (_ offerId: String) -> Void)? = nil,
+        feedback: SupportFeedback? = nil
     ) {
         self.url = url
         self.appearance = appearance
@@ -44,6 +48,7 @@ public struct SupportChat {
         self.unreadProvider = unreadProvider
         self.onNotificationsAllowed = onNotificationsAllowed
         self.onOffer = onOffer
+        self.feedback = feedback
     }
 
     /// Used by every button and view that isn't given a chat of its own.
@@ -95,6 +100,25 @@ public struct SupportChat {
     }
 }
 
+/// The feedback board the support sheet offers next to the chat: its link, and how people sign in to vote and post.
+public struct SupportFeedback {
+    /// The board link from the dashboard, `https://<your-origin>/b/<boardId>` or your own domain's.
+    public var url: URL
+    let tokenProvider: @MainActor () async throws -> String
+
+    /// - Parameter tokenProvider: Returns a short-lived board token from YOUR backend, as for `FeatureBoardView`.
+    public init(url: URL, tokenProvider: @escaping @MainActor () async throws -> String) {
+        self.url = url
+        self.tokenProvider = tokenProvider
+    }
+
+    /// For apps without a backend: people sign in with their App Store subscription, as for `FeatureBoardView`.
+    public init(url: URL, appStoreProductIDs productIDs: Set<String>? = nil) {
+        let sessions = AppStoreSessions(board: url, productIDs: productIDs)
+        self.init(url: url) { try await sessions.token() }
+    }
+}
+
 extension UNAuthorizationStatus {
     /// How the team sees it, in the chat API's words. Quiet (provisional) notifications count as on.
     var reported: String? {
@@ -107,21 +131,18 @@ extension UNAuthorizationStatus {
     }
 }
 
-/// The support chat as a full screen with a ✕, for a sheet or a navigation destination.
+/// The support sheet, in SwiftUI: with a `feedback` board, a start screen with your team's photos and two buttons,
+/// Chat and Feedback; without one, the chat. The title floats as a pill, with a ✕ that closes the sheet.
 @MainActor
 public struct SupportChatView: View {
     @Environment(\.dismiss) private var dismiss
     private let chat: SupportChat?
     private let source: String?
     private let onClose: (() -> Void)?
-    @State private var isLoading = true
-    @State private var failed = false
-    @State private var retryID = UUID()
-    /// Read from iOS without asking for anything; the page needs it before it loads.
-    @State private var notificationStatus: UNAuthorizationStatus?
 
     /// - Parameters:
     ///   - chat: nil uses `SupportChat.shared`.
+    ///   - source: Where people wrote from (`paywall`, `profile`), shown in the dashboard and webhooks.
     ///   - onClose: What the ✕ does; by default it dismisses the sheet.
     public init(_ chat: SupportChat? = nil, source: String? = nil, onClose: (() -> Void)? = nil) {
         self.chat = chat
@@ -131,92 +152,15 @@ public struct SupportChatView: View {
 
     public var body: some View {
         if let chat = chat ?? SupportChat.shared {
-            ZStack(alignment: .topLeading) {
-                if notificationStatus == nil {
-                    Color.clear.task { notificationStatus = await SupportChat.notificationStatus() }
-                } else {
-                    BoardWebView(
-                        url: chat.url,
-                        allowLocalhostHTTP: chat.allowLocalhostHTTP,
-                        appearanceJSON: chat.appearance?.json(),
-                        tokenProvider: chat.tokenProvider,
-                        onContactSupport: nil,
-                        onLoading: { loading in
-                            isLoading = loading
-                            if !loading && !failed && isShared { SupportChat.unread.clear() }
-                        },
-                        onFailure: { failed = true; isLoading = false },
-                        onCanGoBack: { _ in },
-                        // Without a session the chat is simply anonymous.
-                        onSignIn: { _ in },
-                        query: SupportChat.validSource(source).map { [URLQueryItem(name: "source", value: $0)] } ?? [],
-                        persistentStorage: true,
-                        onClose: close,
-                        notifications: chat.onNotificationsAllowed == nil ? nil : notificationStatus == .notDetermined ? "ask" : "off",
-                        notificationStatus: notificationStatus?.reported,
-                        onEnableNotifications: chat.onNotificationsAllowed.map { allowed in
-                            { await Self.requestNotifications(then: allowed) }
-                        },
-                        onOpenOffer: chat.onOffer,
-                        onAnonymousToken: { SupportChat.unread.keepWebToken($0, for: chat.url.lastPathComponent) }
-                    )
-                    .id(retryID)
-                    .opacity(failed ? 0 : 1)
-                }
-
-                if isLoading && !failed {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                if failed {
-                    VStack(spacing: 16) {
-                        Image(systemName: "wifi.exclamationmark").font(.largeTitle)
-                        Text("Couldn't open the chat").font(.headline)
-                        Text("Check your connection, then try again.")
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(chat.appearance?.secondaryText ?? .secondary)
-                        Button("Try again") { failed = false; isLoading = true; retryID = UUID() }
-                            .buttonStyle(.borderedProminent)
-                            .tint(chat.appearance?.accent)
-                    }
-                    .padding(32)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                // The page draws its own ✕ once it has loaded; until then (or if it can't), this one.
-                if isLoading || failed { closeButton(chat.appearance) }
-            }
-            .foregroundStyle(chat.appearance?.text ?? .primary)
-            .background((chat.appearance?.background ?? Color(uiColor: .systemBackground)).ignoresSafeArea())
-            .onAppear { SupportChat.visibleChats += 1 }
-            .onDisappear { SupportChat.visibleChats -= 1 }
+            SupportSheet(chat: chat, source: source, close: close)
+                .onAppear { SupportChat.visibleChats += 1 }
+                .onDisappear { SupportChat.visibleChats -= 1 }
         } else {
             Text("Set SupportChat.shared before showing the support chat.").padding()
         }
     }
 
-    /// The count belongs to `SupportChat.shared`; another chat doesn't clear it.
-    private var isShared: Bool { chat == nil || chat?.url == SupportChat.shared?.url }
-
     private func close() { if let onClose { onClose() } else { dismiss() } }
-
-    private static func requestNotifications(then allowed: @MainActor () async -> Void) async -> Bool {
-        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-        if granted { await allowed() }
-        return granted
-    }
-
-    private func closeButton(_ appearance: FeatureBoardAppearance?) -> some View {
-        Button(action: close) {
-            Image(systemName: "xmark")
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: 46, height: 46)
-                .background(Circle().fill(appearance?.surface ?? Color(uiColor: .secondarySystemBackground)))
-                .overlay(Circle().strokeBorder(appearance?.separator ?? Color(uiColor: .separator), lineWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Close")
-        .padding(.leading, 16)
-        .padding(.top, 14)
-    }
 }
 
 /// Opens the support chat in a sheet.

@@ -91,7 +91,22 @@ SupportChatButton(style: .icon, source: "paywall")   // next to the paywall's �
 SupportChatButton("Support", source: "profile")      // top corner of the profile
 ```
 
-Each opens the chat in a sheet with its own ✕. For Superwall or RevenueCat paywalls, call `SupportChat.present(source: "paywall")` from their custom-action callback. Pass `tokenProvider` to identify signed-in users with a visitor token from your backend; without it people write anonymously and find their conversation again next time.
+Each opens the chat in a sheet, drawn in SwiftUI: your team's photos and greeting on top, the title as a floating pill and a ✕. For Superwall or RevenueCat paywalls, call `SupportChat.present(source: "paywall")` from their custom-action callback. Pass `tokenProvider` to identify signed-in users with a visitor token from your backend; without it people write anonymously and find their conversation again next time.
+
+Anonymous people who write are asked for their email, so your reply reaches them after they leave; apps with `onNotificationsAllowed` offer notifications instead. A conversation someone started in an earlier, web-based version of the chat carries on.
+
+### Chat and Feedback in one sheet
+
+Pass your board as `feedback` and the sheet opens on a start screen: your team's photos and greeting, then two buttons, **Chat** and **Feedback**. Each opens with a back button to the start screen.
+
+```swift
+SupportChat.shared = SupportChat(
+    url: URL(string: "https://feedbapp.beltech.es/chat/my-app")!,
+    feedback: SupportFeedback(url: URL(string: "https://feedbapp.beltech.es/board/my-app")!, appStoreProductIDs: ["pro.yearly"])
+)
+```
+
+`SupportFeedback(url:tokenProvider:)` takes a board token from your backend instead, like `FeatureBoardView`. Without `feedback`, the sheet opens the chat directly.
 
 When the chat opens, the SDK tells your team whether the person has your app's notifications on, off or not asked yet. It reads the setting without showing a prompt, on your own chat screen too.
 
@@ -133,7 +148,7 @@ struct MyChat: View {
 }
 ```
 
-`phase` says when it's loading or couldn't open (`reload()` tries again); each message has its `sender`, `authorName`, `createdAt` and `delivery` (`sending`, `sent`, or `failed` for `retry(_:)`); `problem` says why one wasn't sent. `photoURLs` are the team's photos from the dashboard, for the top of your screen. `isRead` turns true on the person's messages once your team has read them, for ticks like WhatsApp's; a `sent` one is already in your inbox. In return, your team sees what the person has read: messages count as read while `run()` is running and the app is in front, so call it only from the chat's own screen. With `onNotificationsAllowed` set, `offersNotifications` turns true after the first message: call `turnOnNotifications()` or `declineNotifications()`. An anonymous visitor's token stays in the Keychain, so the conversation comes back next time. For a tapped reply notification, `SupportChat.present { MyChat() }` shows your screen over whatever is open.
+`SupportChatView` is built on it; this is for a design of your own. `phase` says when it's loading or couldn't open (`reload()` tries again); each message has its `sender`, `authorName`, `createdAt` and `delivery` (`sending`, `sent`, or `failed` for `retry(_:)`); `problem` says why one wasn't sent. `photoURLs` are the team's photos from the dashboard, for the top of your screen. `isRead` turns true on the person's messages once your team has read them, for ticks like WhatsApp's; a `sent` one is already in your inbox. In return, your team sees what the person has read: messages count as read while `run()` is running and the app is in front, so call it only from the chat's own screen. With `onNotificationsAllowed` set, `offersNotifications` turns true after the first message: call `turnOnNotifications()` or `declineNotifications()`. Without it, `asksForEmail` turns true after an anonymous person's first message: call `saveEmail(_:)` or `declineEmail()`. An anonymous visitor's token stays in the Keychain, so the conversation comes back next time. For a tapped reply notification, `SupportChat.present { MyChat() }` shows your screen over whatever is open.
 
 ### Offers and reviews
 

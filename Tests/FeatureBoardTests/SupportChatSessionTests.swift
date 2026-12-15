@@ -71,6 +71,76 @@ final class SupportChatSessionTests: XCTestCase {
         XCTAssertEqual(chat.photoURLs.map(\.absoluteString), ["https://chat.example/api/v1/chats/fodmi/photos/1a2b3c4d5e6f7a8b", "https://chat.example/api/v1/chats/fodmi/photos/0011223344556677"])
     }
 
+    func testAnAnonymousPersonIsAskedForAnEmailAfterWriting() async {
+        StubServer.handler = { request in
+            switch (request.httpMethod, request.url!.path) {
+            case ("GET", "/api/v1/chats/fodmi/config"): (200, ##"{"id":"fodmi","name":"Fodmi","accentColor":"#2f9e6b","greeting":"Hi"}"##)
+            case ("POST", "/api/v1/chats/fodmi/visitors"): (201, #"{"token":"rf_cv_new","visitor":{}}"#)
+            case ("POST", "/api/v1/chats/fodmi/messages"): (201, #"{"conversationId":"c1","message":\#(message(1, "visitor", "Hello"))}"#)
+            case ("PATCH", "/api/v1/chats/fodmi/me"):
+                String(decoding: request.httpBody ?? Data(), as: UTF8.self).contains("not-an-email") ? (400, "{}") : (200, #"{"email":"ana@example.com","verified":false}"#)
+            default: (404, "{}")
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: "featureboard-chat:fodmi:email")
+        let chat = session()
+        await chat.reload()
+        XCTAssertFalse(chat.asksForEmail, "Not before the first message")
+        await chat.send("Hello")
+        XCTAssertTrue(chat.asksForEmail)
+        let rejected = await chat.saveEmail("not-an-email")
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(chat.problem, .rejected)
+        let saved = await chat.saveEmail(" ana@example.com ")
+        XCTAssertTrue(saved)
+        XCTAssertEqual(chat.savedEmail, "ana@example.com")
+        XCTAssertFalse(chat.asksForEmail)
+        XCTAssertTrue(String(decoding: StubServer.requests.last!.httpBody!, as: UTF8.self).contains(#""email":"ana@example.com""#))
+    }
+
+    func testNoEmailQuestionForAppsWithNotificationsOrPeopleWhoDeclined() async {
+        StubServer.handler = { request in
+            switch (request.httpMethod, request.url!.path) {
+            case ("GET", "/api/v1/chats/fodmi/config"): (200, ##"{"id":"fodmi","name":"Fodmi","accentColor":"#2f9e6b","greeting":"Hi"}"##)
+            case ("POST", "/api/v1/chats/fodmi/visitors"): (201, #"{"token":"rf_cv_new","visitor":{}}"#)
+            case ("POST", "/api/v1/chats/fodmi/messages"): (201, #"{"conversationId":"c1","message":\#(message(1, "visitor", "Hello"))}"#)
+            default: (404, "{}")
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: "featureboard-chat:fodmi:email")
+        let notifying = session(notifications: true)
+        await notifying.reload()
+        await notifying.send("Hello")
+        XCTAssertFalse(notifying.asksForEmail)
+
+        store = MemoryStore()
+        let declining = session()
+        await declining.reload()
+        await declining.send("Hello")
+        XCTAssertTrue(declining.asksForEmail)
+        declining.declineEmail()
+        XCTAssertFalse(declining.asksForEmail)
+        UserDefaults.standard.removeObject(forKey: "featureboard-chat:fodmi:email")
+    }
+
+    func testAConversationStartedInTheWebChatCarriesOn() async {
+        store.tokens[SupportChatUnread.webKey("fodmi")] = "rf_cv_web"
+        StubServer.handler = { request in
+            switch request.url!.path {
+            case "/api/v1/chats/fodmi/config": (200, ##"{"id":"fodmi","name":"Fodmi","accentColor":"#2f9e6b","greeting":"Hi"}"##)
+            case "/api/v1/chats/fodmi/me" where request.value(forHTTPHeaderField: "Authorization") == "Bearer rf_cv_web":
+                (200, #"{"visitor":{"email":"ana@example.com","verified":false},"conversation":{"id":"c1","status":"open"},"messages":[\#(message(1, "visitor", "From the web"))]}"#)
+            default: (404, "{}")
+            }
+        }
+        let chat = session()
+        await chat.reload()
+        XCTAssertEqual(chat.messages.map(\.body), ["From the web"])
+        XCTAssertEqual(store.tokens["fodmi"], "rf_cv_web")
+        XCTAssertFalse(chat.asksForEmail, "The team already has their email")
+        XCTAssertNotNil(chat.accentColor)
+    }
+
     func testTheAPILivesBesideTheChatLink() {
         let chat = SupportChat(url: URL(string: "https://feedbapp.example/chat/fodmi")!)
         XCTAssertEqual(SupportChatSession.apiBase(chat)?.absoluteString, "https://feedbapp.example/api/v1/chats/fodmi")

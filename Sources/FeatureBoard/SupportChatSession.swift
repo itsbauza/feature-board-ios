@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import Security
 import UIKit
@@ -89,6 +90,8 @@ public final class SupportChatSession: ObservableObject {
     @Published public private(set) var greeting = ""
     /// The team's photos from the dashboard's Settings, in order, for the top of your chat; empty without any.
     @Published public private(set) var photoURLs: [URL] = []
+    /// The chat's color from the dashboard, for screens the app gives no colors.
+    @Published private(set) var accentColor: Color?
     /// Oldest first. Your own messages appear at once, `sending` until the server has them.
     @Published public private(set) var messages: [Message] = []
     /// The team closed the conversation; writing again reopens it.
@@ -100,6 +103,12 @@ public final class SupportChatSession: ObservableObject {
     @Published public private(set) var offersNotifications = false
     /// Notifications were turned on from this chat: say that replies will come as notifications.
     @Published public private(set) var notificationsTurnedOn = false
+    /// Offer "Get our reply by email too?" now: an anonymous person has written, the app doesn't send replies as
+    /// notifications, the team has no email for them yet and they haven't said "No thanks". `saveEmail(_:)` or
+    /// `declineEmail()`.
+    @Published public private(set) var asksForEmail = false
+    /// The email saved from this chat, to say replies will also go there.
+    @Published public private(set) var savedEmail: String?
 
     /// Where people wrote from (`paywall`, `profile`), shown in the dashboard and webhooks.
     public let source: String?
@@ -141,6 +150,9 @@ public final class SupportChatSession: ObservableObject {
     private var resolved: SupportChat? { chat ?? SupportChat.shared }
     private var inboxID: String { resolved?.url.lastPathComponent ?? "" }
     private var notifyDismissedKey: String { "featureboard-chat:\(inboxID):notify" }
+    private var emailDismissedKey: String { "featureboard-chat:\(inboxID):email" }
+    /// What the server knows about the person: an email, or an account the app vouched for.
+    private var knownEmail = false
 
     // MARK: Running
 
@@ -150,7 +162,8 @@ public final class SupportChatSession: ObservableObject {
     public func run() async {
         SupportChat.visibleChats += 1
         defer { SupportChat.visibleChats -= 1 }
-        await open()
+        // The start screen may have opened it already: then only look for what came in since.
+        if phase == .ready { await poll() } else { await open() }
         seen()
         await reportRead()
         while !Task.isCancelled {
@@ -180,6 +193,7 @@ public final class SupportChatSession: ObservableObject {
             name = config.name
             greeting = config.greeting
             photoURLs = (config.photoUrls ?? []).compactMap { URL(string: $0, relativeTo: resolved?.url)?.absoluteURL }
+            accentColor = config.accentColor.flatMap(Color.init(hex:))
             await signIn()
             if let token { try await load(token: token) }
             phase = .ready
@@ -196,6 +210,8 @@ public final class SupportChatSession: ObservableObject {
             token = vouched
             identified = true
         } else {
+            // A conversation started in the web chat carries on here.
+            if store.token(for: inboxID) == nil, let web = store.token(for: SupportChatUnread.webKey(inboxID)) { store.setToken(web, for: inboxID) }
             token = store.token(for: inboxID)
             identified = false
         }
@@ -207,6 +223,7 @@ public final class SupportChatSession: ObservableObject {
             lastSeq = thread.messages.map(\.seq).max() ?? 0
             messages = thread.messages.map(\.message)
             isClosed = thread.conversation?.status == "closed"
+            knownEmail = thread.visitor.map { $0.email != nil || $0.verified == true } ?? false
             markRead(thread.conversation)
             updateOffer()
         } catch ChatError.status(401) {
@@ -236,6 +253,7 @@ public final class SupportChatSession: ObservableObject {
         if !identified { store.setToken(nil, for: inboxID) }
         token = nil
         lastSeq = 0
+        knownEmail = false
         teamReadSeq = 0
         reportedReadSeq = 0
         messages = []
@@ -375,6 +393,39 @@ public final class SupportChatSession: ObservableObject {
         let wrote = messages.contains { $0.isMine && $0.delivery == .sent }
         offersNotifications = resolved?.onNotificationsAllowed != nil && notificationStatus == .notDetermined && wrote
             && !notificationsTurnedOn && !UserDefaults.standard.bool(forKey: notifyDismissedKey)
+        asksForEmail = resolved?.onNotificationsAllowed == nil && wrote && !identified && !knownEmail && savedEmail == nil
+            && !UserDefaults.standard.bool(forKey: emailDismissedKey)
+    }
+
+    // MARK: Email
+
+    /// Saves the person's email, so the team's reply also goes there. Returns false when it wasn't saved: `problem`
+    /// says why (`.rejected` for an address the server doesn't take).
+    @discardableResult
+    public func saveEmail(_ email: String) async -> Bool {
+        let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty, let token else { return false }
+        problem = nil
+        do {
+            let saved: Visitor = try await call("/me", token: token, method: "PATCH", body: ["email": email])
+            savedEmail = saved.email ?? email
+            knownEmail = true
+            updateOffer()
+            return true
+        } catch {
+            switch error {
+            case ChatError.status(429): problem = .tooFast
+            case ChatError.status(let code) where (400..<500).contains(code): problem = .rejected
+            default: problem = .connection
+            }
+            return false
+        }
+    }
+
+    /// "No thanks": the question doesn't come back in this chat on this device.
+    public func declineEmail() {
+        UserDefaults.standard.set(true, forKey: emailDismissedKey)
+        updateOffer()
     }
 
     // MARK: The chat API
@@ -422,7 +473,7 @@ public final class SupportChatSession: ObservableObject {
         return decoder
     }()
 
-    private struct Config: Decodable { let name: String; let greeting: String; let photoUrls: [String]? }
+    private struct Config: Decodable { let name: String; let greeting: String; let photoUrls: [String]?; let accentColor: String? }
     private struct Conversation: Decodable {
         struct Receipts: Decodable { struct Team: Decodable { let readSeq: Int }; let team: Team }
         let id: String
@@ -430,7 +481,8 @@ public final class SupportChatSession: ObservableObject {
         /// nil from a server without receipts.
         let receipts: Receipts?
     }
-    private struct Thread: Decodable { let conversation: Conversation?; let messages: [MessageJSON] }
+    private struct Visitor: Decodable { let email: String?; let verified: Bool? }
+    private struct Thread: Decodable { let visitor: Visitor?; let conversation: Conversation?; let messages: [MessageJSON] }
     private struct Created: Decodable { let token: String }
     private struct Ignored: Decodable {}
     private struct Sent: Decodable { let message: MessageJSON }
@@ -499,5 +551,13 @@ struct KeychainTokenStore: SupportChatTokenStore {
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(item as CFDictionary, nil)
+    }
+}
+
+extension Color {
+    /// `#rrggbb`, as the dashboard stores colors.
+    init?(hex: String) {
+        guard hex.count == 7, hex.hasPrefix("#"), let value = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        self.init(red: Double(value >> 16 & 0xff) / 255, green: Double(value >> 8 & 0xff) / 255, blue: Double(value & 0xff) / 255)
     }
 }
