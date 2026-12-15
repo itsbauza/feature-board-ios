@@ -25,17 +25,19 @@ struct SupportPalette {
 /// The sheet: a navigation stack whose first screen is the start screen (with a board) or the chat.
 @MainActor
 struct SupportSheet: View {
-    enum Route: Hashable { case chat, feedback }
+    enum Route: Hashable { case chat, feedback, request(String), newRequest(String) }
 
     let chat: SupportChat
     let close: () -> Void
     @StateObject private var session: SupportChatSession
+    @StateObject private var board: FeedbackBoardSession
     @State private var path: [Route] = []
 
     init(chat: SupportChat, source: String?, close: @escaping () -> Void) {
         self.chat = chat
         self.close = close
         _session = StateObject(wrappedValue: SupportChatSession(chat: chat, source: source))
+        _board = StateObject(wrappedValue: FeedbackBoardSession(feedback: chat.feedback))
     }
 
     private var palette: SupportPalette { SupportPalette(chat.appearance, chatAccent: session.accentColor) }
@@ -43,20 +45,10 @@ struct SupportSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             Group {
-                if let feedback = chat.feedback {
+                if chat.feedback != nil {
                     SupportStartScreen(session: session, palette: palette, hasFeedback: true) { path.append($0) }
                         .supportChrome(title: session.name, palette: palette, close: close)
-                        .navigationDestination(for: Route.self) { route in
-                            switch route {
-                            case .chat:
-                                SupportChatScreen(session: session, palette: palette)
-                                    .supportChrome(title: session.name, palette: palette, close: nil)
-                            case .feedback:
-                                FeatureBoardView(url: feedback.url, allowLocalhostHTTP: chat.allowLocalhostHTTP, appearance: chat.appearance,
-                                                 tokenProvider: feedback.tokenProvider)
-                                    .supportChrome(title: String(localized: "Feedback"), palette: palette, close: nil)
-                            }
-                        }
+                        .navigationDestination(for: Route.self, destination: screen)
                 } else {
                     SupportChatScreen(session: session, palette: palette)
                         .supportChrome(title: session.name, palette: palette, close: close)
@@ -65,6 +57,33 @@ struct SupportSheet: View {
         }
         .tint(palette.text)
         .supportFontDesign(rounded: palette.roundedFont)
+        // App Store guideline 1.2: asked for before someone's first post or comment is shared.
+        .sheet(isPresented: $board.asksForTerms, onDismiss: board.declineTerms) {
+            FeedbackGuidelines(reviewed: board.reviewsPosts, palette: palette, accept: { try await board.acceptTerms() },
+                               close: board.declineTerms)
+        }
+    }
+
+    @ViewBuilder private func screen(_ route: Route) -> some View {
+        switch route {
+        case .chat:
+            SupportChatScreen(session: session, palette: palette)
+                .supportChrome(title: session.name, palette: palette, close: nil)
+        case .feedback:
+            FeedbackBoardScreen(board: board, palette: palette) { path.append($0) }
+                .supportChrome(title: String(localized: "Feedback"), palette: palette, close: nil)
+        case .request(let id):
+            FeedbackRequestScreen(board: board, palette: palette, id: id)
+                .supportChrome(title: String(localized: "Request"), palette: palette, close: nil)
+        case .newRequest(let title):
+            FeedbackNewRequestScreen(board: board, palette: palette, initialTitle: title,
+                                     open: { path.append(.request($0)) },
+                                     created: { id in
+                                         if !path.isEmpty { path.removeLast() }
+                                         path.append(.request(id))
+                                     })
+                .supportChrome(title: String(localized: "New request"), palette: palette, close: nil)
+        }
     }
 }
 
