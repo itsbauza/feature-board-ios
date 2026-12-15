@@ -3,7 +3,7 @@ import XCTest
 @testable import FeatureBoard
 
 /// A chat server in memory: answers the visitor API the way Feedbapp does.
-private final class StubServer: URLProtocol {
+final class StubServer: URLProtocol {
     nonisolated(unsafe) static var requests: [URLRequest] = []
     nonisolated(unsafe) static var handler: (URLRequest) -> (Int, String) = { _ in (404, "{}") }
 
@@ -29,7 +29,7 @@ private final class StubServer: URLProtocol {
     override func stopLoading() {}
 }
 
-private final class MemoryStore: SupportChatTokenStore {
+final class MemoryStore: SupportChatTokenStore {
     var tokens: [String: String] = [:]
     func token(for inbox: String) -> String? { tokens[inbox] }
     func setToken(_ token: String?, for inbox: String) { tokens[inbox] = token }
@@ -131,6 +131,58 @@ final class SupportChatSessionTests: XCTestCase {
         XCTAssertTrue(chat.isClosed)
         XCTAssertNil(store.tokens["fodmi"], "A signed-in person's token isn't kept on the device")
         XCTAssertEqual(SupportChat.visibleChats, 0)
+    }
+
+    func testBothSidesLearnWhatWasRead() async {
+        var teamRead = 0
+        StubServer.handler = { request in
+            switch request.url!.path {
+            case "/api/v1/chats/fodmi/config": return (200, #"{"id":"fodmi","name":"Fodmi","accentColor":"black","greeting":"Hi"}"#)
+            case "/api/v1/chats/fodmi/me":
+                let messages = request.url!.query == nil ? "\(message(1, "visitor", "Help")),\(message(2, "team", "Sure")),\(message(3, "visitor", "Thanks"))" : ""
+                return (200, #"{"visitor":{},"conversation":{"id":"c1","status":"open","receipts":{"visitor":{"readSeq":0},"team":{"readSeq":\#(teamRead),"readAt":null}}},"messages":[\#(messages)]}"#)
+            case "/api/v1/chats/fodmi/me/read": return (200, "{}")
+            default: return (404, "{}")
+            }
+        }
+        store.tokens["fodmi"] = "rf_cv_kept"
+        let chat = session()
+        teamRead = 1
+        await chat.reload()
+        XCTAssertEqual(chat.messages.map(\.isRead), [true, false, false], "Only the person's own messages, up to where the team has read")
+        XCTAssertFalse(StubServer.requests.contains { $0.url!.path.hasSuffix("/read") }, "Nothing is on screen until run()")
+        let running = Task { await chat.run() }
+        teamRead = 3
+        try? await Task.sleep(for: .milliseconds(300))
+        running.cancel()
+        _ = await running.value
+        XCTAssertEqual(chat.messages.map(\.isRead), [true, false, true])
+        let reads = StubServer.requests.filter { $0.url!.path.hasSuffix("/me/read") }
+        XCTAssertEqual(reads.count, 1, "Each step is told once")
+        XCTAssertEqual(try reads.first.map { try JSONSerialization.jsonObject(with: $0.httpBody!) as? [String: Int] }, ["seq": 2])
+    }
+
+    func testAnAnswerThatCameInJustBeforeAMessageIsntSkipped() async {
+        StubServer.handler = { request in
+            switch request.url!.path {
+            case "/api/v1/chats/fodmi/config": return (200, #"{"id":"fodmi","name":"Fodmi","accentColor":"black","greeting":"Hi"}"#)
+            case "/api/v1/chats/fodmi/messages": return (201, #"{"conversationId":"c1","message":\#(message(3, "visitor", "Hello?"))}"#)
+            case "/api/v1/chats/fodmi/me":
+                let after = Int(request.url!.query?.split(separator: "=").last ?? "0")!
+                // The team's answer (2) is there from the start of polling, but the person writes (3) before seeing it.
+                let messages = after == 0 && request.url!.query == nil ? [message(1, "visitor", "Help")]
+                    : [(2, message(2, "team", "Here")), (3, message(3, "visitor", "Hello?"))].filter { $0.0 > after }.map(\.1)
+                return (200, #"{"visitor":{},"conversation":{"id":"c1","status":"open"},"messages":[\#(messages.joined(separator: ","))]}"#)
+            default: return (404, "{}")
+            }
+        }
+        store.tokens["fodmi"] = "rf_cv_kept"
+        let chat = session()
+        await chat.reload()
+        await chat.send("Hello?")
+        XCTAssertEqual(chat.messages.map(\.body), ["Help", "Hello?"])
+        await chat.poll()
+        XCTAssertEqual(chat.messages.map(\.body), ["Help", "Here", "Hello?"])
     }
 
     func testAFailedMessageStaysForARetry() async {

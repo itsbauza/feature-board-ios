@@ -95,6 +95,24 @@ Each opens the chat in a sheet with its own ✕. For Superwall or RevenueCat pay
 
 When the chat opens, the SDK tells your team whether the person has your app's notifications on, off or not asked yet. It reads the setting without showing a prompt, on your own chat screen too.
 
+### New message count
+
+`SupportChatButton` shows a red count of your team's messages the person hasn't seen. It is checked when the button appears and when the app comes to the front, and clears when the chat opens. On your own button, put a `SupportChatBadge`:
+
+```swift
+Button { showsChat = true } label: { SupportChatIcon() }
+    .overlay(alignment: .topTrailing) { SupportChatBadge() }
+```
+
+Read `SupportChat.unread.count` to say it to VoiceOver or show it elsewhere, and call `SupportChat.unread.refresh()` when a reply's push arrives while the app is open, or after someone signs in or out.
+
+For signed-in people, also pass `unreadProvider`: a call to your backend, which asks Feedbapp (`POST /api/v1/chats/<chatId>/unread`, see [the chat docs](../../docs/chat.md#a-bubble-on-your-support-button)). It isn't done with `tokenProvider`, which would add everyone who opens your app to your inbox.
+
+```swift
+SupportChat.shared = SupportChat(url: chatURL, tokenProvider: { try await myBackend.chatToken() },
+                                 unreadProvider: { try await myBackend.chatUnread() })
+```
+
 ### Your own chat screen
 
 To draw the chat in your app's design (Liquid Glass, your bubbles, your words), use `SupportChatSession`: the same conversation, without a screen.
@@ -115,7 +133,7 @@ struct MyChat: View {
 }
 ```
 
-`phase` says when it's loading or couldn't open (`reload()` tries again); each message has its `sender`, `authorName`, `createdAt` and `delivery` (`sending`, `sent`, or `failed` for `retry(_:)`); `problem` says why one wasn't sent. `photoURLs` are the team's photos from the dashboard, for the top of your screen. With `onNotificationsAllowed` set, `offersNotifications` turns true after the first message: call `turnOnNotifications()` or `declineNotifications()`. An anonymous visitor's token stays in the Keychain, so the conversation comes back next time. For a tapped reply notification, `SupportChat.present { MyChat() }` shows your screen over whatever is open.
+`phase` says when it's loading or couldn't open (`reload()` tries again); each message has its `sender`, `authorName`, `createdAt` and `delivery` (`sending`, `sent`, or `failed` for `retry(_:)`); `problem` says why one wasn't sent. `photoURLs` are the team's photos from the dashboard, for the top of your screen. `isRead` turns true on the person's messages once your team has read them, for ticks like WhatsApp's; a `sent` one is already in your inbox. In return, your team sees what the person has read: messages count as read while `run()` is running and the app is in front, so call it only from the chat's own screen. With `onNotificationsAllowed` set, `offersNotifications` turns true after the first message: call `turnOnNotifications()` or `declineNotifications()`. An anonymous visitor's token stays in the Keychain, so the conversation comes back next time. For a tapped reply notification, `SupportChat.present { MyChat() }` shows your screen over whatever is open.
 
 ### Offers and reviews
 

@@ -74,6 +74,9 @@ public final class SupportChatSession: ObservableObject {
         /// The team sent the card without text: `body` is only a plain line for apps without cards and for
         /// notifications, so a screen that draws the card can leave the bubble out.
         public var isCardOnly = false
+        /// Someone on the team has read this message. Only for the person's own messages; one that is `sent` is
+        /// already in the team's inbox, so show it as delivered until this turns true.
+        public internal(set) var isRead = false
         let seq: Int
 
         public var isMine: Bool { sender == .visitor }
@@ -108,6 +111,9 @@ public final class SupportChatSession: ObservableObject {
     private var token: String?
     private var identified = false
     private var lastSeq = 0
+    /// How far the team has read, and how far this person has (as last told to the server).
+    private var teamReadSeq = 0
+    private var reportedReadSeq = 0
     private let readNotificationStatus: () async -> UNAuthorizationStatus
     private var notificationStatus: UNAuthorizationStatus?
     /// The last status told to the server, and with which token: each is sent once, so two devices open at the same
@@ -139,17 +145,27 @@ public final class SupportChatSession: ObservableObject {
     // MARK: Running
 
     /// Opens the chat, then looks for replies every few seconds while the app is in front, until the task that
-    /// called it is cancelled (the view went away). Call it from `.task`.
+    /// called it is cancelled (the view went away). Call it from the chat's own `.task`: while it runs, the messages
+    /// count as on screen, and the team sees them as read.
     public func run() async {
         SupportChat.visibleChats += 1
         defer { SupportChat.visibleChats -= 1 }
         await open()
+        seen()
+        await reportRead()
         while !Task.isCancelled {
             try? await Task.sleep(for: pollInterval)
             if Task.isCancelled { break }
             guard phase == .ready, token != nil, UIApplication.shared.applicationState == .active else { continue }
             await poll()
+            seen()
+            await reportRead()
         }
+    }
+
+    /// What is on screen isn't new any more, for the count on the support button.
+    private func seen() {
+        if phase == .ready, resolved?.url == SupportChat.shared?.url { SupportChat.unread.clear() }
     }
 
     /// Tries again after `failed`.
@@ -191,18 +207,22 @@ public final class SupportChatSession: ObservableObject {
             lastSeq = thread.messages.map(\.seq).max() ?? 0
             messages = thread.messages.map(\.message)
             isClosed = thread.conversation?.status == "closed"
+            markRead(thread.conversation)
             updateOffer()
         } catch ChatError.status(401) {
             forget()
         }
     }
 
-    private func poll() async {
+    func poll() async {
         guard let token else { return }
         do {
             let thread: Thread = try await call("/me?after=\(lastSeq)", token: token)
             isClosed = thread.conversation?.status == "closed"
+            // Only what a look returned moves this on. A message just sent doesn't: an answer may have come in before it.
+            lastSeq = max(lastSeq, thread.messages.map(\.seq).max() ?? 0)
             merge(thread.messages)
+            markRead(thread.conversation)
         } catch ChatError.status(401) {
             forget()
         } catch {
@@ -216,6 +236,8 @@ public final class SupportChatSession: ObservableObject {
         if !identified { store.setToken(nil, for: inboxID) }
         token = nil
         lastSeq = 0
+        teamReadSeq = 0
+        reportedReadSeq = 0
         messages = []
     }
 
@@ -247,7 +269,7 @@ public final class SupportChatSession: ObservableObject {
         do {
             if token == nil, identified || resolved?.tokenProvider != nil { await signIn() }
             if token == nil {
-                let created: Created = try await call("/visitors", token: nil, method: "POST", body: [:])
+                let created: Created = try await call("/visitors", token: nil, method: "POST", body: [String: String]())
                 token = created.token
                 identified = false
                 store.setToken(created.token, for: inboxID)
@@ -277,11 +299,32 @@ public final class SupportChatSession: ObservableObject {
     /// New messages from the server go in order; the ones still being sent stay last.
     private func merge(_ incoming: [MessageJSON]) {
         guard !incoming.isEmpty else { return }
-        lastSeq = max(lastSeq, incoming.map(\.seq).max() ?? 0)
         let ids = Set(incoming.map(\.id))
         var next = messages.filter { !ids.contains($0.id) }
         next.append(contentsOf: incoming.map(\.message))
         messages = next.sorted { $0.seq < $1.seq }
+    }
+
+    // MARK: Read receipts
+
+    private func markRead(_ conversation: Conversation?) {
+        teamReadSeq = max(teamReadSeq, conversation?.receipts?.team.readSeq ?? 0)
+        for index in messages.indices where messages[index].isMine && messages[index].delivery == .sent && !messages[index].isRead && messages[index].seq <= teamReadSeq {
+            messages[index].isRead = true
+        }
+    }
+
+    /// Tells the team how far this person has read. Like the notification status, the chat works without it; a report
+    /// that didn't get through goes again after the next look.
+    private func reportRead() async {
+        guard phase == .ready, let token, UIApplication.shared.applicationState == .active,
+              let newest = messages.last(where: { !$0.isMine })?.seq, newest > reportedReadSeq else { return }
+        do {
+            let _: Ignored = try await call("/me/read", token: token, method: "POST", body: ["seq": newest])
+            reportedReadSeq = newest
+        } catch ChatError.status(404) {
+            reportedReadSeq = newest // An older server without receipts.
+        } catch {}
     }
 
     // MARK: Cards
@@ -293,7 +336,7 @@ public final class SupportChatSession: ObservableObject {
               let index = messages.firstIndex(where: { $0.id == message.id }) else { return }
         messages[index].openedAt = Date()
         let escaped = message.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["/"])) ?? message.id
-        let _: MessageJSON? = try? await call("/messages/\(escaped)/opened", token: token, method: "POST", body: [:])
+        let _: MessageJSON? = try? await call("/messages/\(escaped)/opened", token: token, method: "POST", body: [String: String]())
     }
 
     // MARK: Notifications
@@ -338,7 +381,7 @@ public final class SupportChatSession: ObservableObject {
 
     private enum ChatError: Error { case status(Int), connection }
 
-    private func call<T: Decodable>(_ path: String, token: String?, method: String = "GET", body: [String: String]? = nil) async throws -> T {
+    private func call<T: Decodable>(_ path: String, token: String?, method: String = "GET", body: (any Encodable)? = nil) async throws -> T {
         guard let base = resolved.flatMap(Self.apiBase),
               let url = URL(string: base.absoluteString + path) else { throw ChatError.connection }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -380,7 +423,13 @@ public final class SupportChatSession: ObservableObject {
     }()
 
     private struct Config: Decodable { let name: String; let greeting: String; let photoUrls: [String]? }
-    private struct Conversation: Decodable { let id: String; let status: String }
+    private struct Conversation: Decodable {
+        struct Receipts: Decodable { struct Team: Decodable { let readSeq: Int }; let team: Team }
+        let id: String
+        let status: String
+        /// nil from a server without receipts.
+        let receipts: Receipts?
+    }
     private struct Thread: Decodable { let conversation: Conversation?; let messages: [MessageJSON] }
     private struct Created: Decodable { let token: String }
     private struct Ignored: Decodable {}

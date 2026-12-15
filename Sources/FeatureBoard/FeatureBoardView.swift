@@ -172,6 +172,8 @@ struct BoardWebView: UIViewRepresentable {
     var onEnableNotifications: (@MainActor () async -> Bool)? = nil
     /// A chat card's "View offer" was tapped: the app shows the offer with this ID. nil: the page says to open the app.
     var onOpenOffer: (@MainActor (String) -> Void)? = nil
+    /// The chat page's own token for an anonymous person (nil: none any more), to count their unseen messages.
+    var onAnonymousToken: ((String?) -> Void)? = nil
 
     private var loadURL: URL {
         guard !query.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
@@ -296,6 +298,7 @@ struct BoardWebView: UIViewRepresentable {
                   let body = message.body as? [String: Any] else { return }
             if body["type"] as? String == "contactSupport" { parent.onContactSupport?(); return }
             if body["type"] as? String == "close" { parent.onClose?(); return }
+            if body["type"] as? String == "anonymousToken" { parent.onAnonymousToken?(body["token"] as? String); return }
             if body["type"] as? String == "openOffer" {
                 if let id = body["offerId"] as? String, Self.isOfferID(id) { parent.onOpenOffer?(id) }
                 return
