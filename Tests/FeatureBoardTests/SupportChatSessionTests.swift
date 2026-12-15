@@ -58,6 +58,19 @@ final class SupportChatSessionTests: XCTestCase {
                                   pollInterval: .milliseconds(20), notificationStatus: { status })
     }
 
+    func testTheTeamPhotosComeFromTheChatServer() async {
+        StubServer.handler = { request in
+            switch request.url!.path {
+            case "/api/v1/chats/fodmi/config": (200, #"{"id":"fodmi","name":"Fodmi","accentColor":"black","greeting":"Hi","photoUrls":["/api/v1/chats/fodmi/photos/1a2b3c4d5e6f7a8b","/api/v1/chats/fodmi/photos/0011223344556677"]}"#)
+            case "/api/v1/chats/fodmi/me": (200, #"{"visitor":{},"conversation":null,"messages":[]}"#)
+            default: (404, "{}")
+            }
+        }
+        let chat = session(tokenProvider: { "rf_cv_account" })
+        await chat.reload()
+        XCTAssertEqual(chat.photoURLs.map(\.absoluteString), ["https://chat.example/api/v1/chats/fodmi/photos/1a2b3c4d5e6f7a8b", "https://chat.example/api/v1/chats/fodmi/photos/0011223344556677"])
+    }
+
     func testTheAPILivesBesideTheChatLink() {
         let chat = SupportChat(url: URL(string: "https://feedbapp.example/chat/fodmi")!)
         XCTAssertEqual(SupportChatSession.apiBase(chat)?.absoluteString, "https://feedbapp.example/api/v1/chats/fodmi")

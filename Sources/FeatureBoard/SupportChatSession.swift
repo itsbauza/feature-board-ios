@@ -82,8 +82,10 @@ public final class SupportChatSession: ObservableObject {
     @Published public private(set) var phase: Phase = .loading
     /// The chat's name from the dashboard.
     @Published public private(set) var name = ""
-    /// The chat's greeting from the dashboard.
+    /// The chat's greeting from the dashboard. With two lines or more, the chat page shows the first as a heading.
     @Published public private(set) var greeting = ""
+    /// The team's photos from the dashboard's Settings, in order, for the top of your chat; empty without any.
+    @Published public private(set) var photoURLs: [URL] = []
     /// Oldest first. Your own messages appear at once, `sending` until the server has them.
     @Published public private(set) var messages: [Message] = []
     /// The team closed the conversation; writing again reopens it.
@@ -161,6 +163,7 @@ public final class SupportChatSession: ObservableObject {
             let config: Config = try await call("/config", token: nil)
             name = config.name
             greeting = config.greeting
+            photoURLs = (config.photoUrls ?? []).compactMap { URL(string: $0, relativeTo: resolved?.url)?.absoluteURL }
             await signIn()
             if let token { try await load(token: token) }
             phase = .ready
@@ -376,7 +379,7 @@ public final class SupportChatSession: ObservableObject {
         return decoder
     }()
 
-    private struct Config: Decodable { let name: String; let greeting: String }
+    private struct Config: Decodable { let name: String; let greeting: String; let photoUrls: [String]? }
     private struct Conversation: Decodable { let id: String; let status: String }
     private struct Thread: Decodable { let conversation: Conversation?; let messages: [MessageJSON] }
     private struct Created: Decodable { let token: String }
