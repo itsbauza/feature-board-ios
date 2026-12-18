@@ -12,6 +12,8 @@ typealias BoardRequest = FeedbackBoardSession.Request
 struct FeedbackBoardScreen: View {
     @ObservedObject var board: FeedbackBoardSession
     let palette: SupportPalette
+    /// False on a board shown by an app that gave no way to reach the team.
+    var canContact = true
     let open: (SupportSheet.Route) -> Void
     @State private var search = ""
     @State private var draft = ""
@@ -24,7 +26,8 @@ struct FeedbackBoardScreen: View {
             case .loading:
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             case .failed(let message):
-                FeedbackFailure(title: String(localized: "Couldn't open feedback"), message: message, palette: palette) {
+                FeedbackFailure(title: String(localized: "Couldn't open feedback", bundle: .module), message: message, palette: palette,
+                                contact: canContact ? { open(.chat) } : nil) {
                     Task { await board.load() }
                 }
             case .ready:
@@ -57,7 +60,7 @@ struct FeedbackBoardScreen: View {
                 }
                 ForEach(active) { row($0) }
                 if !done.isEmpty {
-                    Text("Done")
+                    Text("Done", bundle: .module)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.secondaryText)
                         .padding(.top, 14)
@@ -101,14 +104,14 @@ struct FeedbackBoardScreen: View {
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(palette.secondaryText)
-            TextField(String(localized: "Search requests"), text: $search)
+            TextField(String(localized: "Search requests", bundle: .module), text: $search)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .foregroundStyle(palette.text)
             if !search.isEmpty {
                 Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(palette.secondaryText) }
-                    .accessibilityLabel(Text("Clear search"))
+                    .accessibilityLabel(Text("Clear search", bundle: .module))
             }
         }
         .padding(.horizontal, 14)
@@ -122,11 +125,11 @@ struct FeedbackBoardScreen: View {
                 .font(.title)
                 .foregroundStyle(palette.accent)
                 .padding(.bottom, 4)
-            Text(board.query.isEmpty ? String(localized: "Great ideas start here") : String(localized: "No requests found"))
+            Text(board.query.isEmpty ? String(localized: "Great ideas start here", bundle: .module) : String(localized: "No requests found", bundle: .module))
                 .font(.headline)
                 .foregroundStyle(palette.text)
-            Text(board.query.isEmpty ? String(localized: "What would make this app better for you? Be the first to share an idea.")
-                                     : String(localized: "Try a different search, or suggest it below."))
+            Text(board.query.isEmpty ? String(localized: "What would make this app better for you? Be the first to share an idea.", bundle: .module)
+                                     : String(localized: "Try a different search, or suggest it below.", bundle: .module))
                 .font(.subheadline)
                 .foregroundStyle(palette.secondaryText)
         }
@@ -139,9 +142,9 @@ struct FeedbackBoardScreen: View {
     /// The guidelines, unblocking and a way to reach the team, at the end of the list as well as in the menu.
     private var footer: some View {
         HStack(spacing: 18) {
-            Button(String(localized: "Community guidelines")) { showsGuidelines = true }
+            Button(String(localized: "Community guidelines", bundle: .module)) { showsGuidelines = true }
             if board.blockedCount > 0 { Button(unblockLabel) { unblock() } }
-            Button(String(localized: "Write to us")) { open(.chat) }
+            if canContact { Button(String(localized: "Write to us", bundle: .module)) { open(.chat) } }
         }
         .font(.footnote.weight(.semibold))
         .foregroundStyle(palette.secondaryText)
@@ -155,23 +158,26 @@ struct FeedbackBoardScreen: View {
                 board.sort = sort
                 Task { await board.reloadList() }
             })) {
-                Label(String(localized: "Most voted"), systemImage: "arrow.up").tag(FeedbackBoardSession.Sort.top)
-                Label(String(localized: "Newest"), systemImage: "clock").tag(FeedbackBoardSession.Sort.new)
-            } label: { Text("Sort") }
+                Label(String(localized: "Most voted", bundle: .module), systemImage: "arrow.up").tag(FeedbackBoardSession.Sort.top)
+                Label(String(localized: "Newest", bundle: .module), systemImage: "clock").tag(FeedbackBoardSession.Sort.new)
+            } label: { Text("Sort", bundle: .module) }
             Divider()
-            Button { showsGuidelines = true } label: { Label(String(localized: "Community guidelines"), systemImage: "hand.raised") }
+            Button { showsGuidelines = true } label: { Label(String(localized: "Community guidelines", bundle: .module), systemImage: "hand.raised") }
             if board.blockedCount > 0 {
                 Button { unblock() } label: { Label(unblockLabel, systemImage: "person.crop.circle.badge.checkmark") }
+            }
+            if canContact {
+                Button { open(.chat) } label: { Label(String(localized: "Write to us", bundle: .module), systemImage: "envelope") }
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease").font(.body.weight(.semibold))
         }
         .supportRoundButton(palette)
-        .accessibilityLabel(Text("Sort and options"))
+        .accessibilityLabel(Text("Sort and options", bundle: .module))
     }
 
     private var unblockLabel: String {
-        board.blockedCount == 1 ? String(localized: "Unblock 1 person") : String(localized: "Unblock \(board.blockedCount) people")
+        board.blockedCount == 1 ? String(localized: "Unblock 1 person", bundle: .module) : String(localized: "Unblock \(board.blockedCount) people", bundle: .module)
     }
 
     private func unblock() {
@@ -189,7 +195,7 @@ struct FeedbackBoardScreen: View {
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
             }
-            FeedbackFieldBar(text: $draft, placeholder: String(localized: "Suggest an improvement"),
+            FeedbackFieldBar(text: $draft, placeholder: String(localized: "Suggest an improvement", bundle: .module),
                              icon: draft.isEmpty ? "plus" : "arrow.right", allowsEmpty: true, palette: palette) {
                 let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 draft = ""
@@ -227,7 +233,7 @@ struct FeedbackRow: View {
                         Label("\(request.commentCount)", systemImage: "bubble.left")
                             .font(.caption)
                             .foregroundStyle(palette.secondaryText)
-                            .accessibilityLabel(Text(request.commentCount == 1 ? String(localized: "1 comment") : String(localized: "\(request.commentCount) comments")))
+                            .accessibilityLabel(Text(request.commentCount == 1 ? String(localized: "1 comment", bundle: .module) : String(localized: "\(request.commentCount) comments", bundle: .module)))
                     }
                     .padding(.top, 2)
                 }
@@ -271,8 +277,8 @@ struct FeedbackVoteButton: View {
         .buttonStyle(.plain)
         .disabled(busy || request.isPending)
         .animation(.easeOut(duration: 0.15), value: request.voted)
-        .accessibilityLabel(Text(request.voted ? String(localized: "Remove your vote") : String(localized: "Vote")))
-        .accessibilityValue(Text(request.voteCount == 1 ? String(localized: "1 vote") : String(localized: "\(request.voteCount) votes")))
+        .accessibilityLabel(Text(request.voted ? String(localized: "Remove your vote", bundle: .module) : String(localized: "Vote", bundle: .module)))
+        .accessibilityValue(Text(request.voteCount == 1 ? String(localized: "1 vote", bundle: .module) : String(localized: "\(request.voteCount) votes", bundle: .module)))
         .accessibilityAddTraits(request.voted ? .isSelected : [])
     }
 
@@ -301,12 +307,12 @@ struct FeedbackStatus: View {
     }
 
     private var style: (String, Color)? {
-        if request.isPending { return (String(localized: "In review"), .gray) }
+        if request.isPending { return (String(localized: "In review", bundle: .module), .gray) }
         switch request.status {
-        case .planned: return (String(localized: "Planned"), .purple)
-        case .in_progress: return (String(localized: "In progress"), .orange)
-        case .completed: return (String(localized: "Done"), .green)
-        case .closed: return (String(localized: "Closed"), .gray)
+        case .planned: return (String(localized: "Planned", bundle: .module), .purple)
+        case .in_progress: return (String(localized: "In progress", bundle: .module), .orange)
+        case .completed: return (String(localized: "Done", bundle: .module), .green)
+        case .closed: return (String(localized: "Closed", bundle: .module), .gray)
         case .open, nil: return nil
         }
     }
@@ -348,7 +354,7 @@ struct FeedbackRequestScreen: View {
             if let request {
                 content(request)
             } else if let loadError {
-                FeedbackFailure(title: String(localized: "Couldn't open this request"), message: loadError, palette: palette) {
+                FeedbackFailure(title: String(localized: "Couldn't open this request", bundle: .module), message: loadError, palette: palette) {
                     Task { await load() }
                 }
             } else {
@@ -356,28 +362,28 @@ struct FeedbackRequestScreen: View {
             }
         }
         .task { await load() }
-        .confirmationDialog(action.map { $0.type == .request ? String(localized: "Report this request") : String(localized: "Report this comment") } ?? "",
+        .confirmationDialog(action.map { $0.type == .request ? String(localized: "Report this request", bundle: .module) : String(localized: "Report this comment", bundle: .module) } ?? "",
                             isPresented: showing(.report), titleVisibility: .visible, presenting: action) { action in
             ForEach(FeedbackBoardSession.Reason.allCases, id: \.self) { reason in
                 Button(Self.label(for: reason)) { perform(action, reason: reason) }
             }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(String(localized: "Cancel", bundle: .module), role: .cancel) {}
         } message: { _ in
-            Text("What's wrong with it? The team reviews every report within 24 hours, and you won't see it again.")
+            Text("What's wrong with it? The team reviews every report within 24 hours, and you won't see it again.", bundle: .module)
         }
-        .alert(action.map { String(localized: "Block \($0.author)?") } ?? "", isPresented: showing(.block), presenting: action) { action in
-            Button(String(localized: "Block"), role: .destructive) { perform(action) }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+        .alert(action.map { String(localized: "Block \($0.author)?", bundle: .module) } ?? "", isPresented: showing(.block), presenting: action) { action in
+            Button(String(localized: "Block", bundle: .module), role: .destructive) { perform(action) }
+            Button(String(localized: "Cancel", bundle: .module), role: .cancel) {}
         } message: { _ in
-            Text("You won't see their requests or comments anymore. They won't be told.")
+            Text("You won't see their requests or comments anymore. They won't be told.", bundle: .module)
         }
-        .alert(action.map { $0.type == .request ? String(localized: "Delete this request?") : String(localized: "Delete this comment?") } ?? "",
+        .alert(action.map { $0.type == .request ? String(localized: "Delete this request?", bundle: .module) : String(localized: "Delete this comment?", bundle: .module) } ?? "",
                isPresented: showing(.delete), presenting: action) { action in
-            Button(String(localized: "Delete"), role: .destructive) { perform(action) }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(String(localized: "Delete", bundle: .module), role: .destructive) { perform(action) }
+            Button(String(localized: "Cancel", bundle: .module), role: .cancel) {}
         } message: { action in
-            Text(action.type == .request ? String(localized: "It will be removed from the board with its votes and comments. This can't be undone.")
-                                         : String(localized: "It will be removed from the board. This can't be undone."))
+            Text(action.type == .request ? String(localized: "It will be removed from the board with its votes and comments. This can't be undone.", bundle: .module)
+                                         : String(localized: "It will be removed from the board. This can't be undone.", bundle: .module))
         }
     }
 
@@ -389,11 +395,11 @@ struct FeedbackRequestScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if request.isPending {
-                    FeedbackBanner(text: String(localized: "Only you can see this request until the team has reviewed it."), palette: palette)
+                    FeedbackBanner(text: String(localized: "Only you can see this request until the team has reviewed it.", bundle: .module), palette: palette)
                 }
                 if let notice { FeedbackBanner(text: notice, palette: palette) }
                 card(request)
-                Text(request.commentCount == 1 ? String(localized: "1 comment") : String(localized: "\(request.commentCount) comments"))
+                Text(request.commentCount == 1 ? String(localized: "1 comment", bundle: .module) : String(localized: "\(request.commentCount) comments", bundle: .module))
                     .font(.headline)
                     .foregroundStyle(palette.text)
                     .padding(.top, 6)
@@ -414,7 +420,7 @@ struct FeedbackRequestScreen: View {
             HStack(spacing: 10) {
                 FeedbackAvatar(name: request.authorName, palette: palette)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(request.authorName ?? String(localized: "Member")).font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
+                    Text(request.authorName ?? String(localized: "Member", bundle: .module)).font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
                     Text(FeedbackDate.label(request.createdAt)).font(.caption).foregroundStyle(palette.secondaryText)
                 }
                 Spacer()
@@ -442,8 +448,8 @@ struct FeedbackRequestScreen: View {
         } else if comments.isEmpty && commentsError == nil {
             VStack(spacing: 6) {
                 Image(systemName: "bubble.left.and.bubble.right").font(.title2).foregroundStyle(palette.secondaryText)
-                Text("Start the conversation").font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
-                Text("A little context can help bring this idea to life.").font(.footnote).foregroundStyle(palette.secondaryText)
+                Text("Start the conversation", bundle: .module).font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
+                Text("A little context can help bring this idea to life.", bundle: .module).font(.footnote).foregroundStyle(palette.secondaryText)
             }
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
@@ -463,7 +469,7 @@ struct FeedbackRequestScreen: View {
         }
         if commentsCursor != nil && commentsError == nil {
             Button { Task { await loadComments(more: true) } } label: {
-                if loadingMore { ProgressView() } else { Text("Show more comments") }
+                if loadingMore { ProgressView() } else { Text("Show more comments", bundle: .module) }
             }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(palette.text)
@@ -477,9 +483,9 @@ struct FeedbackRequestScreen: View {
             FeedbackAvatar(name: comment.authorName, palette: palette, size: 30)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(comment.authorName ?? String(localized: "Member")).font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
+                    Text(comment.authorName ?? String(localized: "Member", bundle: .module)).font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
                     if comment.isTeam == true {
-                        Text("Team")
+                        Text("Team", bundle: .module)
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(palette.onAccent)
                             .padding(.horizontal, 6)
@@ -487,7 +493,7 @@ struct FeedbackRequestScreen: View {
                             .background(Capsule().fill(palette.accent))
                     }
                     if comment.pending == true {
-                        Text("In review").font(.caption2.weight(.semibold)).foregroundStyle(.gray)
+                        Text("In review", bundle: .module).font(.caption2.weight(.semibold)).foregroundStyle(.gray)
                     }
                     Text(FeedbackDate.label(comment.createdAt)).font(.caption).foregroundStyle(palette.secondaryText)
                 }
@@ -502,19 +508,19 @@ struct FeedbackRequestScreen: View {
 
     /// Delete your own post, or report someone else's and block its author (not the team's).
     private func more(type: FeedbackBoardSession.TargetType, id: String, author: String?, mine: Bool, team: Bool, published: Bool = true) -> some View {
-        let name = author ?? String(localized: "this member")
+        let name = author ?? String(localized: "this member", bundle: .module)
         return Menu {
             if mine {
                 Button(role: .destructive) { action = Action(kind: .delete, type: type, id: id, author: name, published: published) } label: {
-                    Label(type == .request ? String(localized: "Delete request") : String(localized: "Delete comment"), systemImage: "trash")
+                    Label(type == .request ? String(localized: "Delete request", bundle: .module) : String(localized: "Delete comment", bundle: .module), systemImage: "trash")
                 }
             } else {
                 Button { action = Action(kind: .report, type: type, id: id, author: name, published: published) } label: {
-                    Label(type == .request ? String(localized: "Report request") : String(localized: "Report comment"), systemImage: "flag")
+                    Label(type == .request ? String(localized: "Report request", bundle: .module) : String(localized: "Report comment", bundle: .module), systemImage: "flag")
                 }
                 if !team {
                     Button { action = Action(kind: .block, type: type, id: id, author: name, published: published) } label: {
-                        Label(String(localized: "Block \(name)"), systemImage: "hand.raised")
+                        Label(String(localized: "Block \(name)", bundle: .module), systemImage: "hand.raised")
                     }
                 }
             }
@@ -525,7 +531,7 @@ struct FeedbackRequestScreen: View {
                 .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(Text(type == .request ? String(localized: "More actions for this request") : String(localized: "More actions for this comment")))
+        .accessibilityLabel(Text(type == .request ? String(localized: "More actions for this request", bundle: .module) : String(localized: "More actions for this comment", bundle: .module)))
     }
 
     private func composer(_ request: BoardRequest) -> some View {
@@ -536,7 +542,7 @@ struct FeedbackRequestScreen: View {
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
             }
-            FeedbackFieldBar(text: $draft, placeholder: String(localized: "Add a comment…"), icon: "arrow.up", busy: posting,
+            FeedbackFieldBar(text: $draft, placeholder: String(localized: "Add a comment…", bundle: .module), icon: "arrow.up", busy: posting,
                              multiline: true, palette: palette) { post(on: request) }
         }
         .supportBottomBar(palette)
@@ -545,11 +551,11 @@ struct FeedbackRequestScreen: View {
     private func votePhrase(_ request: BoardRequest) -> String {
         let count = request.voteCount
         if request.voted {
-            if count <= 1 { return String(localized: "You voted for this idea") }
-            return count == 2 ? String(localized: "You and 1 other voted") : String(localized: "You and \(count - 1) others voted")
+            if count <= 1 { return String(localized: "You voted for this idea", bundle: .module) }
+            return count == 2 ? String(localized: "You and 1 other voted", bundle: .module) : String(localized: "You and \(count - 1) others voted", bundle: .module)
         }
-        if count == 0 { return String(localized: "Be the first to vote") }
-        return count == 1 ? String(localized: "1 person voted") : String(localized: "\(count) people voted")
+        if count == 0 { return String(localized: "Be the first to vote", bundle: .module) }
+        return count == 1 ? String(localized: "1 person voted", bundle: .module) : String(localized: "\(count) people voted", bundle: .module)
     }
 
     // MARK: Loading and actions
@@ -603,7 +609,7 @@ struct FeedbackRequestScreen: View {
                 draft = ""
                 if commentsCursor == nil { comments.append(comment) }
                 if comment.pending == true {
-                    notice = String(localized: "Thanks! Your comment will appear for everyone once the team has reviewed it.")
+                    notice = String(localized: "Thanks! Your comment will appear for everyone once the team has reviewed it.", bundle: .module)
                 }
             } catch {
                 problem = (error as? FeedbackBoardSession.BoardError ?? .connection).message
@@ -626,9 +632,9 @@ struct FeedbackRequestScreen: View {
                 switch action.kind {
                 case .report:
                     comments.removeAll { $0.id == action.id }
-                    notice = String(localized: "Thanks for reporting it. The team will review it within 24 hours.")
+                    notice = String(localized: "Thanks for reporting it. The team will review it within 24 hours.", bundle: .module)
                 case .block:
-                    notice = String(localized: "You won't see posts from \(action.author) anymore. You can unblock them from the board's menu.")
+                    notice = String(localized: "You won't see posts from \(action.author) anymore. You can unblock them from the board's menu.", bundle: .module)
                     _ = try? await board.request(id)
                     await loadComments(more: false)
                 case .delete:
@@ -642,10 +648,10 @@ struct FeedbackRequestScreen: View {
 
     static func label(for reason: FeedbackBoardSession.Reason) -> String {
         switch reason {
-        case .offensive: String(localized: "Offensive or inappropriate")
-        case .harassment: String(localized: "Harassment or bullying")
-        case .spam: String(localized: "Spam or advertising")
-        case .other: String(localized: "Something else")
+        case .offensive: String(localized: "Offensive or inappropriate", bundle: .module)
+        case .harassment: String(localized: "Harassment or bullying", bundle: .module)
+        case .spam: String(localized: "Spam or advertising", bundle: .module)
+        case .other: String(localized: "Something else", bundle: .module)
         }
     }
 }
@@ -676,19 +682,19 @@ struct FeedbackNewRequestScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("A small idea can make a big difference.")
+                Text("A small idea can make a big difference.", bundle: .module)
                     .font(.subheadline)
                     .foregroundStyle(palette.secondaryText)
                 VStack(alignment: .leading, spacing: 10) {
-                    label(String(localized: "Title"), count: title.count, limit: 120)
-                    TextField(String(localized: "What would you like to see?"), text: $title)
+                    label(String(localized: "Title", bundle: .module), count: title.count, limit: 120)
+                    TextField(String(localized: "What would you like to see?", bundle: .module), text: $title)
                         .focused($focus, equals: .title)
                         .submitLabel(.next)
                         .onSubmit { focus = .details }
                         .font(.body.weight(.semibold))
                     Divider().overlay(palette.separator)
-                    label(String(localized: "Details"), count: details.count, limit: 2000)
-                    TextField(String(localized: "Describe your idea and how it would help you."), text: $details, axis: .vertical)
+                    label(String(localized: "Details", bundle: .module), count: details.count, limit: 2000)
+                    TextField(String(localized: "Describe your idea and how it would help you.", bundle: .module), text: $details, axis: .vertical)
                         .focused($focus, equals: .details)
                         .lineLimit(4...12)
                 }
@@ -698,7 +704,7 @@ struct FeedbackNewRequestScreen: View {
 
                 if !similar.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Someone might have had the same idea").font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
+                        Text("Someone might have had the same idea", bundle: .module).font(.subheadline.weight(.semibold)).foregroundStyle(palette.text)
                         ForEach(similar) { request in
                             Button { open(request.id) } label: {
                                 HStack {
@@ -715,8 +721,8 @@ struct FeedbackNewRequestScreen: View {
                 }
 
                 Text(board.reviewsPosts
-                     ? String(localized: "If someone already shared your idea, vote for theirs instead. The team reviews new requests before they appear for everyone.")
-                     : String(localized: "If someone already shared your idea, vote for theirs instead."))
+                     ? String(localized: "If someone already shared your idea, vote for theirs instead. The team reviews new requests before they appear for everyone.", bundle: .module)
+                     : String(localized: "If someone already shared your idea, vote for theirs instead.", bundle: .module))
                     .font(.footnote)
                     .foregroundStyle(palette.secondaryText)
 
@@ -728,7 +734,7 @@ struct FeedbackNewRequestScreen: View {
                 Button(action: submit) {
                     HStack(spacing: 8) {
                         if sending { ProgressView().tint(palette.onAccent) }
-                        Text(sending ? String(localized: "Sharing your idea…") : String(localized: "Submit request"))
+                        Text(sending ? String(localized: "Sharing your idea…", bundle: .module) : String(localized: "Submit request", bundle: .module))
                     }
                 }
                 .buttonStyle(SupportBigButtonStyle(fill: palette.accent, foreground: palette.onAccent))
@@ -792,20 +798,20 @@ struct FeedbackGuidelines: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("Community guidelines").font(.title2.weight(.bold)).foregroundStyle(palette.text).padding(.top, 8)
+                Text("Community guidelines", bundle: .module).font(.title2.weight(.bold)).foregroundStyle(palette.text).padding(.top, 8)
                 VStack(alignment: .leading, spacing: 12) {
-                    rule("heart", String(localized: "Be kind. No harassment, hate, threats or bullying."))
-                    rule("nosign", String(localized: "Nothing sexual, violent or otherwise objectionable, and no spam or ads."))
-                    rule("lock", String(localized: "Keep personal details out, yours and anyone else's."))
-                    rule("lightbulb", String(localized: "Stick to ideas and feedback about the app."))
+                    rule("heart", String(localized: "Be kind. No harassment, hate, threats or bullying.", bundle: .module))
+                    rule("nosign", String(localized: "Nothing sexual, violent or otherwise objectionable, and no spam or ads.", bundle: .module))
+                    rule("lock", String(localized: "Keep personal details out, yours and anyone else's.", bundle: .module))
+                    rule("lightbulb", String(localized: "Stick to ideas and feedback about the app.", bundle: .module))
                 }
                 Text(reviewed
-                     ? String(localized: "There is no tolerance for objectionable content or abusive users. The team reviews every post before it appears. Anything that breaks these guidelines is removed, and people who post it are removed from the board. You can report a post or block its author at any time; the team acts on reports within 24 hours.")
-                     : String(localized: "There is no tolerance for objectionable content or abusive users. Anything that breaks these guidelines is removed, and people who post it are removed from the board. You can report a post or block its author at any time; the team acts on reports within 24 hours."))
+                     ? String(localized: "There is no tolerance for objectionable content or abusive users. The team reviews every post before it appears. Anything that breaks these guidelines is removed, and people who post it are removed from the board. You can report a post or block its author at any time; the team acts on reports within 24 hours.", bundle: .module)
+                     : String(localized: "There is no tolerance for objectionable content or abusive users. Anything that breaks these guidelines is removed, and people who post it are removed from the board. You can report a post or block its author at any time; the team acts on reports within 24 hours.", bundle: .module))
                     .font(.subheadline)
                     .foregroundStyle(palette.secondaryText)
                 if failed {
-                    Text("Couldn't save that. Check your connection and try again.").font(.footnote).foregroundStyle(.red)
+                    Text("Couldn't save that. Check your connection and try again.", bundle: .module).font(.footnote).foregroundStyle(.red)
                 }
                 if let accept {
                     Button {
@@ -818,18 +824,18 @@ struct FeedbackGuidelines: View {
                     } label: {
                         HStack(spacing: 8) {
                             if busy { ProgressView().tint(palette.onAccent) }
-                            Text("I agree")
+                            Text("I agree", bundle: .module)
                         }
                     }
                     .buttonStyle(SupportBigButtonStyle(fill: palette.accent, foreground: palette.onAccent))
                     .disabled(busy)
                     .accessibilityIdentifier("feedback.agree")
-                    Button(String(localized: "Cancel"), action: close)
+                    Button(String(localized: "Cancel", bundle: .module), action: close)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(palette.secondaryText)
                         .frame(maxWidth: .infinity)
                 } else {
-                    Button(String(localized: "Done"), action: close)
+                    Button(String(localized: "Done", bundle: .module), action: close)
                         .buttonStyle(SupportBigButtonStyle(fill: palette.accent, foreground: palette.onAccent))
                 }
             }
@@ -904,7 +910,7 @@ struct FeedbackAccessNotice: View {
             Image(systemName: "lock").foregroundStyle(palette.secondaryText)
             VStack(alignment: .leading, spacing: 6) {
                 Text(message).font(.footnote).foregroundStyle(palette.text).fixedSize(horizontal: false, vertical: true)
-                Button(String(localized: "Try again"), action: retry).font(.footnote.weight(.semibold)).foregroundStyle(palette.accent)
+                Button(String(localized: "Try again", bundle: .module), action: retry).font(.footnote.weight(.semibold)).foregroundStyle(palette.accent)
             }
             Spacer(minLength: 0)
         }
@@ -937,7 +943,7 @@ struct FeedbackErrorNote: View {
         HStack {
             Text(message).font(.footnote).foregroundStyle(palette.text)
             Spacer()
-            Button(String(localized: "Try again"), action: retry).font(.footnote.weight(.semibold)).foregroundStyle(palette.accent)
+            Button(String(localized: "Try again", bundle: .module), action: retry).font(.footnote.weight(.semibold)).foregroundStyle(palette.accent)
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.red.opacity(0.12)))
@@ -948,6 +954,7 @@ struct FeedbackFailure: View {
     let title: String
     let message: String
     let palette: SupportPalette
+    var contact: (() -> Void)? = nil
     let retry: () -> Void
 
     var body: some View {
@@ -955,7 +962,12 @@ struct FeedbackFailure: View {
             Image(systemName: "wifi.exclamationmark").font(.largeTitle).foregroundStyle(palette.text)
             Text(title).font(.headline).foregroundStyle(palette.text)
             Text(message).multilineTextAlignment(.center).foregroundStyle(palette.secondaryText)
-            Button(String(localized: "Try again"), action: retry).buttonStyle(.borderedProminent).tint(palette.accent)
+            Button(String(localized: "Try again", bundle: .module), action: retry).buttonStyle(.borderedProminent).tint(palette.accent)
+            if let contact {
+                Button(String(localized: "Write to us", bundle: .module), action: contact)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.text)
+            }
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

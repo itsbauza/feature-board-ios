@@ -61,12 +61,12 @@ final class FeedbackBoardSession: ObservableObject {
 
         var message: String {
             switch self {
-            case .http(429, _): String(localized: "A little too fast. Please wait a moment and try again.")
-            case .http(404, _): String(localized: "This request is no longer available.")
-            case .http(let status, _) where status >= 500: String(localized: "We couldn't connect to the board. Please try again.")
+            case .http(429, _): String(localized: "A little too fast. Please wait a moment and try again.", bundle: .module)
+            case .http(404, _): String(localized: "This request is no longer available.", bundle: .module)
+            case .http(let status, _) where status >= 500: String(localized: "We couldn't connect to the board. Please try again.", bundle: .module)
             case .http(_, let message?): message
-            case .http, .connection: String(localized: "Check your connection and try again.")
-            case .noAccess: String(localized: "Posting and voting aren't available right now.")
+            case .http, .connection: String(localized: "Check your connection and try again.", bundle: .module)
+            case .noAccess: String(localized: "Posting and voting aren't available right now.", bundle: .module)
             }
         }
     }
@@ -350,10 +350,10 @@ final class FeedbackBoardSession: ObservableObject {
     static func accessMessage(for error: any Error, paid: Bool) -> String {
         switch error as? AppStoreSessions.Failure {
         case .noSubscription, .rejected(status: 403):
-            String(localized: "You can read requests. Posting and voting are for members with an active subscription.")
+            String(localized: "You can read requests. Posting and voting are for members with an active subscription.", bundle: .module)
         default:
-            paid ? String(localized: "You can read requests. Posting and voting are for members with an active subscription.")
-                 : String(localized: "You can read requests, but posting and voting aren't available right now.")
+            paid ? String(localized: "You can read requests. Posting and voting are for members with an active subscription.", bundle: .module)
+                 : String(localized: "You can read requests, but posting and voting aren't available right now.", bundle: .module)
         }
     }
 

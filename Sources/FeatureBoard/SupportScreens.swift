@@ -71,10 +71,10 @@ struct SupportSheet: View {
                 .supportChrome(title: session.name, palette: palette, close: nil)
         case .feedback:
             FeedbackBoardScreen(board: board, palette: palette) { path.append($0) }
-                .supportChrome(title: String(localized: "Feedback"), palette: palette, close: nil)
+                .supportChrome(title: String(localized: "Feedback", bundle: .module), palette: palette, close: nil)
         case .request(let id):
             FeedbackRequestScreen(board: board, palette: palette, id: id)
-                .supportChrome(title: String(localized: "Request"), palette: palette, close: nil)
+                .supportChrome(title: String(localized: "Request", bundle: .module), palette: palette, close: nil)
         case .newRequest(let title):
             FeedbackNewRequestScreen(board: board, palette: palette, initialTitle: title,
                                      open: { path.append(.request($0)) },
@@ -82,7 +82,7 @@ struct SupportSheet: View {
                                          if !path.isEmpty { path.removeLast() }
                                          path.append(.request(id))
                                      })
-                .supportChrome(title: String(localized: "New request"), palette: palette, close: nil)
+                .supportChrome(title: String(localized: "New request", bundle: .module), palette: palette, close: nil)
         }
     }
 }

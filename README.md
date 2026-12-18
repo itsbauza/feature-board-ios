@@ -108,7 +108,19 @@ SupportChat.shared = SupportChat(
 
 `SupportFeedback(url:tokenProvider:)` takes a board token from your backend instead, like `FeatureBoardView`. Without `feedback`, the sheet opens the chat directly.
 
-Feedback is the board drawn in SwiftUI: requests with their vote counts and status, finished ones under **Done**, search and a sort menu, and a **Suggest an improvement** field at the bottom. Each request opens with its comments. Before someone's first post or comment, the sheet shows the community guidelines to agree to, and every post has a menu to report it or block its author, with **Unblock** in the board's menu, as App Store guideline 1.2 asks. People without a session from your app can read but not post or vote, and a note says why. `FeatureBoardView`, the board on its own screen, is still the web page.
+Feedback is the board drawn in SwiftUI: requests with their vote counts and status, finished ones under **Done**, search and a sort menu, and a **Suggest an improvement** field at the bottom. Each request opens with its comments. Before someone's first post or comment, the sheet shows the community guidelines to agree to, and every post has a menu to report it or block its author, with **Unblock** in the board's menu, as App Store guideline 1.2 asks. People without a session from your app can read but not post or vote, and a note says why. It is in English, Spanish, German and Brazilian Portuguese.
+
+The same screens work on a page of your own, without the sheet: push `FeedbackBoardView` inside your `NavigationStack`.
+
+```swift
+FeedbackBoardView(SupportFeedback(url: boardURL), appearance: myAppearance,
+                  contactSupport: { openURL(supportMailto) }) {
+    MyBackground()
+}
+.navigationTitle("Feature requests")
+```
+
+`FeatureBoardView` is the same board as a web page.
 
 When the chat opens, the SDK tells your team whether the person has your app's notifications on, off or not asked yet. It reads the setting without showing a prompt, on your own chat screen too.
 
